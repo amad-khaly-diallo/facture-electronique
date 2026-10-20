@@ -7,7 +7,7 @@ import facturx
 import pytest
 from lxml import etree
 
-from generer_xml import generer_xml
+from generer_xml import generer_xml, nom_de_fichier
 from tests.conftest import NUMEROS, VALIDES
 
 VENDEUR = "//ram:ApplicableHeaderTradeAgreement/ram:SellerTradeParty"
@@ -214,3 +214,73 @@ def test_xsd_avec_adresses_electroniques_explicites(facture_par_numero, numero):
     facture["vendeur_adresse_electronique"] = f"{facture['vendeur_siren']}_FACTURES"
     facture["option_tva_debits"] = "Oui"
     facturx.xml_check_xsd(generer_xml(facture), flavor="factur-x", level="en16931")
+
+
+# --- Corrections après relecture (20/10/2026) --------------------------------
+
+@pytest.mark.parametrize("numero", NUMEROS)
+def test_bt33_informations_legales_du_vendeur(facture_par_numero, ns, numero):
+    """Forme, capital et RCS (article R123-237 du code de commerce) dans BT-33, juste après le nom."""
+    vendeur = _xml_de(facture_par_numero(numero)).xpath(VENDEUR, namespaces=ns)[0]
+    assert vendeur.xpath("ram:Description", namespaces=ns)[0].text == (
+        "SARL au capital de 10 000,00 € - RCS Meaux 812 345 676")
+    assert _noms_enfants(vendeur)[:2] == ["Name", "Description"]
+
+
+def test_bt33_entrepreneur_individuel(facture_par_numero, ns):
+    facture = facture_par_numero("F2026-041")
+    facture.update(vendeur_forme_juridique="EI", vendeur_capital=None, vendeur_rcs=None)
+    texte = _xml_de(facture).xpath(f"{VENDEUR}/ram:Description", namespaces=ns)[0].text
+    assert texte == "Entrepreneur individuel (EI)"
+
+
+def test_pas_de_bt33_pour_l_acheteur(facture_par_numero, ns):
+    assert _xml_de(facture_par_numero("F2026-041")).xpath(f"{ACHETEUR}/ram:Description", namespaces=ns) == []
+
+
+def test_codes_pays_ecrits_en_majuscules(facture_par_numero, ns):
+    """La liste ISO 3166 est en majuscules : « fr » serait refusé par le validateur."""
+    facture = facture_par_numero("F2026-042")
+    facture.update(vendeur_pays="fr", acheteur_pays=" Fr ")
+    pays = _xml_de(facture).xpath("//ram:PostalTradeAddress/ram:CountryID", namespaces=ns)
+    assert [p.text for p in pays] == ["FR", "FR", "FR"]  # vendeur, acheteur, livraison (repli)
+
+
+@pytest.mark.parametrize("categorie", ["E", "Z", "AE", " e "])
+def test_categorie_autre_que_s_hors_perimetre(facture_par_numero, categorie):
+    """Palier 0 : seul le taux normal (S) est produit ; le motif d'exonération BT-120 n'est pas écrit."""
+    facture = facture_par_numero("F2026-041")
+    facture["lignes"][0].update(code_categorie_tva=categorie, taux_tva=0)
+    with pytest.raises(ValueError, match="hors périmètre"):
+        generer_xml(facture)
+
+
+@pytest.mark.parametrize("numero, nom", [
+    ("F2026-041", "F2026-041"), ("2026/041", "2026-041"), ("../x", "---x"), ("/tmp/x", "-tmp-x"),
+])
+def test_nom_de_fichier_sans_separateur_de_dossier(numero, nom):
+    assert nom_de_fichier(numero) == nom
+
+
+@pytest.mark.parametrize("champ", ["vendeur_pays", "acheteur_pays"])
+def test_pays_autre_que_la_france_hors_perimetre(facture_par_numero, champ):
+    """Palier 0 : vendeur et client en France, comme la devise en euros."""
+    facture = facture_par_numero("F2026-041")
+    facture[champ] = "BE"
+    with pytest.raises(ValueError, match="hors périmètre"):
+        generer_xml(facture)
+
+
+@pytest.mark.parametrize("vide", ["", "   "])
+def test_date_d_echeance_faite_d_espaces_sans_bt9(facture_par_numero, ns, vide):
+    facture = facture_par_numero("F2026-041")
+    facture["date_echeance"] = vide
+    assert _xml_de(facture).xpath("//ram:DueDateDateTime", namespaces=ns) == []
+
+
+@pytest.mark.parametrize("forme", ["EI", "Entrepreneur individuel", "micro-entreprise", "Micro-entrepreneur"])
+def test_bt33_formes_d_entrepreneur_individuel(facture_par_numero, ns, forme):
+    facture = facture_par_numero("F2026-041")
+    facture.update(vendeur_forme_juridique=forme, vendeur_capital=None, vendeur_rcs=None)
+    texte = _xml_de(facture).xpath(f"{VENDEUR}/ram:Description", namespaces=ns)[0].text
+    assert texte == "Entrepreneur individuel (EI)"

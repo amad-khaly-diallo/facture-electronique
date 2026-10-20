@@ -63,3 +63,21 @@ def test_mustang_signale_br_fr_11_sur_043(facture_par_numero, tmp_path):
     """
     sortie = _rapport_mustang(facture_par_numero("F2026-043"), tmp_path, "F2026-043")
     assert "BR-FR-11" in REGLE_FR.findall(sortie)
+
+
+@besoin_mustang
+@pytest.mark.parametrize("numero", VALIDES)
+def test_mustang_valide_le_pdf_factur_x(facture_par_numero, tmp_path, numero):
+    """Étape 10 : PDF/A-3, XML embarqué et règles françaises, contrôlés ensemble par Mustang."""
+    from creer_facturx import creer_facturx
+
+    fichier = tmp_path / f"{numero}.pdf"
+    fichier.write_bytes(creer_facturx(facture_par_numero(numero)))
+    resultat = subprocess.run(
+        ["java", "-jar", str(JARS[-1]), "--action", "validate", "--source", str(fichier), "--disable-file-logging"],
+        capture_output=True, text=True, timeout=180,
+    )
+    sortie = resultat.stdout + resultat.stderr
+    assert valider.statut_global(sortie) == "valid", sortie[-2000:]
+    assert "<error" not in sortie, sortie[-2000:]
+    assert sorted(set(REGLE_FR.findall(sortie))) == [], sortie[-2000:]

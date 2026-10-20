@@ -3,3 +3,5 @@ lxml>=5.0          # construction du XML CII
 factur-x>=3.0      # insertion du XML dans le PDF (Factur-X)
 requests>=2.31     # appels à l'API B2Brouter
 python-dotenv>=1.0 # lecture du fichier .env
+reportlab>=4.0     # dessin du PDF lisible (étape 10) ; installe aussi Pillow (profil de couleur sRGB)
+pypdf>=4.0,<7      # ajout du profil de couleur PDF/A (déjà installé avec factur-x)

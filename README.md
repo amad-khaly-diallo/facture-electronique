@@ -22,17 +22,24 @@ Le validateur Mustang est dans `outils/` (Java requis).
 | Étape | Script | État |
 | --- | --- | --- |
 | 1. Lire le tableur | `src/lire_tableur.py` | prêt, testé |
-| 2. Contrôler les mentions françaises | `src/controles_fr.py` | prêt, testé |
+| 2. Contrôler les mentions obligatoires | `src/controles_fr.py` | prêt, testé (en-tête, totaux et lignes) |
 | 3. Générer le XML CII | `src/generer_xml.py` | prêt, testé (étape 8, 20/10) |
 | 4. Valider | `src/valider.py` | prêt, testé (booléen lu dans le résumé global Mustang) |
-| 5. Créer le Factur-X | `src/creer_facturx.py` | à écrire |
+| 5. Créer le Factur-X | `src/creer_facturx.py` | prêt, testé (PDF/A-3 validé par Mustang) |
 | 6. Envoyer et suivre | `src/envoyer_b2brouter.py` | `ping` prêt et testé, import spécifié |
 
 ## Tests
 
 ```bash
 pytest                    # unitaires et spécifications, sans réseau
-pytest -m integration     # Mustang et bac à sable B2Brouter
+pytest -m integration tests/integration/test_mustang.py   # validation Mustang (XML et PDF)
+```
+
+Produire les fichiers dans `output/` :
+
+```bash
+python src/generer_xml.py     # un XML CII par facture
+python src/creer_facturx.py   # un PDF Factur-X par facture complète ; les autres sont refusées avec la raison
 ```
 
 Les tests des modules pas encore écrits sont marqués `xfail` : ils décrivent le comportement attendu.

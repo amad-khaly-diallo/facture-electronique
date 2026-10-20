@@ -307,7 +307,8 @@ def test_vendeur_adresse_041(facture_par_numero, ns):
 def test_ordre_des_enfants_du_vendeur(facture_par_numero, ns):
     vendeur = _un_noeud(_xml(facture_par_numero, "F2026-041"), VENDEUR, ns)
     assert _noms_enfants(vendeur) == [
-        "Name", "SpecifiedLegalOrganization", "PostalTradeAddress",
+        "Name", "Description",  # BT-33, après relecture du 20/10/2026
+        "SpecifiedLegalOrganization", "PostalTradeAddress",
         "URIUniversalCommunication",  # BT-34, étape 8b
         "SpecifiedTaxRegistration",
     ]
@@ -391,9 +392,11 @@ def test_pays_de_livraison_repris_de_livraison_pays_s_il_existe(facture_par_nume
 def test_pays_de_livraison_repris_de_acheteur_pays_sinon(facture_par_numero, ns):
     facture = facture_par_numero("F2026-042")
     assert "livraison_pays" not in facture
-    facture["acheteur_pays"] = "DE"
+    # 20/10/2026 : client étranger hors périmètre. Limite : avec un seul pays possible, ce test ne distingue plus
+    # un vrai repli sur acheteur_pays d'un « FR » écrit en dur ; il vérifie seulement la mise en majuscules.
+    facture["acheteur_pays"] = "fr"
     racine = _xml_de(facture)
-    assert _texte(racine, f"{LIVRAISON}/ram:ShipToTradeParty/ram:PostalTradeAddress/ram:CountryID", ns) == "DE"  # BT-80
+    assert _texte(racine, f"{LIVRAISON}/ram:ShipToTradeParty/ram:PostalTradeAddress/ram:CountryID", ns) == "FR"
 
 
 def test_pays_de_livraison_042_tel_que_dans_le_tableur(facture_par_numero, ns):

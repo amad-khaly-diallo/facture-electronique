@@ -16,6 +16,10 @@ CHAMPS_OBLIGATOIRES = [
     "vendeur_raison_sociale", "vendeur_siren", "vendeur_adresse",
     "acheteur_raison_sociale", "acheteur_siren", "acheteur_adresse",
     "nature_operation", "penalites_retard", "indemnite_recouvrement",
+    # ajoutés le 20/10/2026 (étape 7b, « tout ce qui est obligatoire ») :
+    "type_document", "escompte",
+    "vendeur_cp", "vendeur_ville", "vendeur_pays",
+    "acheteur_cp", "acheteur_ville", "acheteur_pays",
 ]
 
 
@@ -311,22 +315,22 @@ def test_tva_vendeur_exigee_a_150_01_ht(facture_par_numero):
 
 
 @pytest.mark.parametrize("total", [150, 150.0, Decimal("150.00"), "150.00"])
-def test_tva_facultatives_a_150_00_ht_pile(facture_par_numero, total):
+def test_tva_client_facultative_et_tva_vendeur_exigee_a_150_00_ht_pile(facture_par_numero, total):
     f = facture_par_numero("F2026-044")
     f["total_ht"] = total
     f["vendeur_tva"] = None
     f["acheteur_tva"] = None
     resultat = controler_mentions(f)
-    assert "vendeur_tva" not in resultat
+    assert "vendeur_tva" in resultat  # 20/10/2026 : exigée dès qu'une ligne est en catégorie S (BR-S-02)
     assert "acheteur_tva" not in resultat
 
 
-def test_tva_facultatives_en_dessous_du_seuil(facture_par_numero):
+def test_tva_client_facultative_et_tva_vendeur_exigee_sous_le_seuil(facture_par_numero):
     f = facture_par_numero("F2026-044")  # 120 EUR HT
     f["vendeur_tva"] = None
     f["acheteur_tva"] = None
     resultat = controler_mentions(f)
-    assert "vendeur_tva" not in resultat
+    assert "vendeur_tva" in resultat  # 20/10/2026 : exigée dès qu'une ligne est en catégorie S (BR-S-02)
     assert "acheteur_tva" not in resultat
 
 
@@ -430,7 +434,7 @@ def test_total_ht_illisible_n_ajoute_pas_d_exigence_de_tva(facture_par_numero, t
     f["acheteur_tva"] = None
     resultat = controler_mentions(f)
     assert "total_ht:invalide" in resultat
-    assert "vendeur_tva" not in resultat
+    assert "vendeur_tva" in resultat  # 20/10/2026 : exigée par les lignes en catégorie S (BR-S-02), pas par le seuil
     assert "acheteur_tva" not in resultat
 
 
@@ -446,7 +450,7 @@ def test_total_ht_absent_est_signale_invalide_sans_exigence_de_tva(facture_par_n
     resultat = controler_mentions(f)
     assert "total_ht:invalide" in resultat
     assert "total_ht" not in resultat
-    assert "vendeur_tva" not in resultat
+    assert "vendeur_tva" in resultat  # 20/10/2026 : exigée par les lignes en catégorie S (BR-S-02)
     assert "acheteur_tva" not in resultat
 
 

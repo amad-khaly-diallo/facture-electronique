@@ -9,12 +9,14 @@ Les codes BT renvoient à docs/04-reforme-facture-electronique.md.
 Lancement : python src/generer_xml.py  (écrit un fichier par facture dans output/)
 """
 import re
+import sys
 from collections import defaultdict
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
 from lxml import etree
 
+from controles_fr import est_entrepreneur_individuel
 from lire_tableur import lire_factures
 
 SORTIE = Path(__file__).resolve().parent.parent / "output"
@@ -162,11 +164,29 @@ def _controler_option_debits(numero: str, facture: dict):
         )
 
 
+def _controler_pays(numero: str, facture: dict):
+    """Palier 0 : vendeur et client en France (TVA intracommunautaire et export hors périmètre)."""
+    for champ in ("vendeur_pays", "acheteur_pays"):
+        pays = (_texte(facture.get(champ)) or "").upper()
+        if pays != "FR":
+            raise ValueError(f"{numero} : {champ} {pays} hors périmètre du palier 0 (France seulement)")
+
+
+def _controler_categories_tva(numero: str, facture: dict):
+    """Palier 0 : taux normal (S) seulement. Les autres catégories exigent un motif d'exonération (BT-120)
+    et des règles (BR-E, BR-Z, BR-AE...) que le générateur n'écrit pas encore."""
+    for ligne in facture["lignes"]:
+        categorie = _categorie_tva(ligne)
+        if categorie != "S":
+            raise ValueError(f"{numero} ligne {ligne.get('numero_ligne')} : catégorie de TVA {categorie} "
+                             "hors périmètre du palier 0 (taux normal S seulement)")
+
+
 def controler_perimetre(facture: dict):
     """Refuse ce que le palier 0 ne sait pas encore produire correctement (ValueError)."""
     numero = facture["numero_facture"]
-    for controle in (_controler_devise, _controler_type_document,
-                     _controler_autoliquidation, _controler_option_debits):
+    for controle in (_controler_devise, _controler_type_document, _controler_autoliquidation,
+                     _controler_option_debits, _controler_pays, _controler_categories_tva):
         controle(numero, facture)
 
 
@@ -306,7 +326,8 @@ def _adresse(parent, code_postal, adresse, ville, pays):
     for nom, valeur in (("ram:PostcodeCode", code_postal), ("ram:LineOne", adresse),
                         ("ram:CityName", ville), ("ram:CountryID", pays)):
         if _texte(valeur):
-            _ajouter(bloc, nom, _texte(valeur))
+            texte = _texte(valeur)
+            _ajouter(bloc, nom, texte.upper() if nom == "ram:CountryID" else texte)  # ISO 3166 : « FR »
 
 
 def adresse_electronique(facture: dict, prefixe: str):
@@ -329,9 +350,39 @@ def adresse_electronique(facture: dict, prefixe: str):
     return adresse
 
 
+def montant_fr(valeur) -> str:
+    """Montant au format français, arrondi au centime : 1234.5 donne « 1 234,50 € »."""
+    arrondi = _arrondi(_decimal(valeur))
+    return f"{arrondi:,.2f}".replace(",", " ").replace(".", ",") + " €"
+
+
+def informations_legales_vendeur(facture: dict):
+    """BT-33 : forme, capital et RCS d'une société (article R123-237 du code de commerce),
+    ou mention d'entrepreneur individuel. None si la forme n'est pas renseignée."""
+    forme = _texte(facture.get("vendeur_forme_juridique"))
+    if not forme:
+        return None
+    if est_entrepreneur_individuel(forme):
+        return "Entrepreneur individuel (EI)"
+    morceaux = [forme]
+    if _texte(facture.get("vendeur_capital")):
+        morceaux[0] += f" au capital de {montant_fr(facture['vendeur_capital'])}"
+    if _texte(facture.get("vendeur_rcs")):
+        morceaux.append(_texte(facture["vendeur_rcs"]))
+    return " - ".join(morceaux)
+
+
+def nom_de_fichier(numero) -> str:
+    """Nom de fichier sûr tiré du numéro de facture : « 2026/041 » donne « 2026-041 ».
+    Tout caractère autre que lettre, chiffre, + _ - est remplacé, pour ne jamais sortir de output/."""
+    return re.sub(r"[^A-Za-z0-9+_-]", "-", str(_texte(numero)))
+
+
 def _partie(parent, nom_balise: str, facture: dict, prefixe: str):
     partie = _ajouter(parent, nom_balise)
     _ajouter(partie, "ram:Name", _texte(facture[f"{prefixe}_raison_sociale"]))
+    if prefixe == "vendeur" and informations_legales_vendeur(facture):
+        _ajouter(partie, "ram:Description", informations_legales_vendeur(facture))  # BT-33
     siren = _texte(facture.get(f"{prefixe}_siren"))
     if siren:  # champ vide : élément omis, jamais écrit vide
         _ajouter(_ajouter(partie, "ram:SpecifiedLegalOrganization"), "ram:ID", siren, schemeID="0002")
@@ -421,7 +472,7 @@ def recapitulatif_tva(reglement, totaux: dict):
 def paiement_et_totaux(reglement, facture: dict, totaux: dict):
     """BT-20, BT-9 ; BG-22 : BT-106, BT-109, BT-110, BT-112, BT-115."""
     conditions = _texte(facture.get("conditions_paiement"))
-    echeance = facture.get("date_echeance")
+    echeance = facture.get("date_echeance") if _texte(facture.get("date_echeance")) else None
     if conditions or echeance:  # BR-CO-25 : l'un des deux au moins
         termes = _ajouter(reglement, "ram:SpecifiedTradePaymentTerms")
         if conditions:
@@ -460,12 +511,35 @@ def generer_xml(facture: dict) -> bytes:
     return etree.tostring(racine, xml_declaration=True, encoding="UTF-8", pretty_print=True)
 
 
+def ecrire_sans_collision(factures: list, dossier: Path, extension: str, fabriquer):
+    """Écrit le fichier de chaque facture dans `dossier` ; renvoie la liste des chemins écrits.
+
+    Le nom vient du numéro (nom_de_fichier). Il n'est réservé qu'une fois le fichier fabriqué : une facture
+    refusée ne bloque pas la suivante. Deux numéros qui donnent le même nom, majuscules comprises (macOS et
+    Windows ne les distinguent pas), ne s'écrasent pas : la seconde facture est refusée avec un message.
+    """
+    pris, ecrits = set(), []
+    for facture in factures:
+        numero = facture["numero_facture"]
+        nom = f"{nom_de_fichier(numero)}.{extension}"
+        if nom.casefold() in pris:
+            print(f"Refusée : {numero} : fichier {nom} déjà utilisé par une autre facture", file=sys.stderr)
+            continue
+        try:
+            contenu = fabriquer(facture)
+        except ValueError as erreur:
+            print(f"Refusée : {erreur}", file=sys.stderr)
+            continue
+        (dossier / nom).write_bytes(contenu)
+        pris.add(nom.casefold())
+        ecrits.append(dossier / nom)
+        print(f"Écrit : {dossier / nom}")
+    return ecrits
+
+
 def ecrire_factures():
     SORTIE.mkdir(exist_ok=True)
-    for facture in lire_factures():
-        chemin = SORTIE / f"{facture['numero_facture']}.xml"
-        chemin.write_bytes(generer_xml(facture))
-        print(f"Écrit : {chemin}")
+    ecrire_sans_collision(lire_factures(), SORTIE, "xml", generer_xml)
 
 
 if __name__ == "__main__":
