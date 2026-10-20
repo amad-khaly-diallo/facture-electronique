@@ -1,11 +1,11 @@
 """Intégration avec le validateur Mustang. Lancer avec : pytest -m integration"""
-import re
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
+import valider
 from tests.conftest import VALIDES
 
 pytestmark = pytest.mark.integration
@@ -23,7 +23,6 @@ def test_mustang_s_execute():
 
 
 @besoin_mustang
-@pytest.mark.xfail(raises=NotImplementedError, reason="generer_xml non implémenté", strict=False)
 @pytest.mark.parametrize("numero", VALIDES)
 def test_mustang_valide_nos_xml(facture_par_numero, tmp_path, numero):
     from generer_xml import generer_xml
@@ -35,4 +34,4 @@ def test_mustang_valide_nos_xml(facture_par_numero, tmp_path, numero):
         capture_output=True, text=True, timeout=180,
     )
     sortie = resultat.stdout + resultat.stderr
-    assert re.search(r"status=[\"']valid[\"']", sortie), sortie[-2000:]
+    assert valider.statut_global(sortie) == "valid", sortie[-2000:]
