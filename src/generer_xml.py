@@ -2,10 +2,13 @@
 
 Ordre des éléments : XSD Factur-X 1.09 EN 16931 livré avec la bibliothèque factur-x
 (.venv/lib/python3.12/site-packages/facturx/xsd_and_schematron/facturx-en16931/).
+Règles françaises (BR-FR) : schematron 20260216_BR-FR-Flux2-Schematron-CII_V1.3.0.xsl,
+livré dans Mustang-CLI 2.26.0 (dossier xslt/XP_Z12_012 du jar).
 Les codes BT renvoient à docs/04-reforme-facture-electronique.md.
 
 Lancement : python src/generer_xml.py  (écrit un fichier par facture dans output/)
 """
+import re
 from collections import defaultdict
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
@@ -26,14 +29,33 @@ NS = {
 PROFIL = "urn:cen.eu:en16931:2017"  # BT-24
 CENTIME = Decimal("0.01")
 
-# À VÉRIFIER face aux spécifications françaises : libellés des notes BT-22 (aucun code BT-21 inventé).
+# À VÉRIFIER face aux spécifications françaises : libellés des notes BT-22 (aucun code BT-21 connu).
 NATURES_OPERATION = {
     "BIENS": "Livraisons de biens",
     "SERVICES": "Prestations de services",
     "MIXTE": "Livraisons de biens et prestations de services",
 }
-# À VÉRIFIER face aux spécifications françaises : libellé de la mention d'option pour la TVA sur les débits.
+# BT-23, cadre de facturation : valeurs acceptées par BR-FR-08 (B1, S1, M1, B2...).
+# Le schematron ne donne le sens que de deux chiffres : 2 = facture déjà payée (BR-FR-CO-09),
+# 4 = facture définitive après acompte (BR-FR-CO-08). Hypothèse du projet : 1 = facture simple.
+# À VÉRIFIER dans la spécification officielle.
+CADRES_FACTURATION = {"BIENS": "B1", "SERVICES": "S1", "MIXTE": "M1"}
+# À VÉRIFIER face aux spécifications françaises : libellé de l'option pour la TVA sur les débits.
 NOTE_OPTION_DEBITS = "Option pour le paiement de la taxe d'après les débits"
+# Code de sujet BT-21 de chaque mention légale (BR-FR-05 : obligatoires ; BR-FR-06 : une seule fois chacune).
+CODES_MENTIONS = (
+    ("AAB", "escompte"),
+    ("PMD", "penalites_retard"),
+    ("PMT", "indemnite_recouvrement"),
+)
+# Note BAR (BR-FR-20) : type de traitement. Palier 0 : clients entreprises en France, donc B2B.
+# Avec B2B, BR-FR-11 exige le SIREN de l'acheteur et BR-FR-21 son adresse électronique.
+TRAITEMENT_BAR = "B2B"
+# Schéma des adresses électroniques BT-34 et BT-49, exigé par BR-FR-21 (code 0225 de la liste EAS).
+SCHEMA_ADRESSE_ELECTRONIQUE = "0225"
+# Format et longueur d'une adresse électronique : motif testé par BR-FR-23, limite de BR-FR-25.
+FORMAT_ADRESSE_ELECTRONIQUE = re.compile(r"^[A-Za-z0-9+\-_/]+$")
+LONGUEUR_MAX_ADRESSE_ELECTRONIQUE = 125
 
 
 # --- Utilitaires -------------------------------------------------------------
@@ -104,17 +126,23 @@ def devise_facture(facture: dict) -> str:
     return _texte(facture.get("devise")) or "EUR"
 
 
-def controler_perimetre(facture: dict):
-    """Refuse ce que le palier 0 ne sait pas encore produire correctement (ValueError)."""
-    numero = facture["numero_facture"]
+def _controler_devise(numero: str, facture: dict):
     devise = devise_facture(facture)
     if devise != "EUR":
         raise ValueError(f"{numero} : devise {devise} non prise en charge (hors périmètre du palier 0)")
-    type_document = str(facture.get("type_document")).strip()
+
+
+def _controler_type_document(numero: str, facture: dict):
+    """380 accepté en texte, en entier ou en décimal (Excel peut rendre 380.0)."""
+    type_document = _texte(facture.get("type_document"))
     if type_document != "380":
         raise ValueError(
-            f"{numero} : type_document {type_document} non pris en charge (avoirs 381 hors périmètre du palier 0)"
+            f"{numero} : type_document {type_document} "
+            "non pris en charge (avoirs 381 hors périmètre du palier 0)"
         )
+
+
+def _controler_autoliquidation(numero: str, facture: dict):
     autoliquidation = _normaliser(facture.get("autoliquidation"))
     if autoliquidation == "oui":
         raise ValueError(
@@ -124,10 +152,27 @@ def controler_perimetre(facture: dict):
         raise ValueError(
             f"{numero} : autoliquidation doit valoir Oui ou Non, trouvé : {facture.get('autoliquidation')!r}"
         )
+
+
+def _controler_option_debits(numero: str, facture: dict):
     if _normaliser(facture.get("option_tva_debits")) not in ("oui", "non"):
         raise ValueError(
-            f"{numero} : option_tva_debits doit valoir Oui ou Non, trouvé : {facture.get('option_tva_debits')!r}"
+            f"{numero} : option_tva_debits doit valoir Oui ou Non, "
+            f"trouvé : {facture.get('option_tva_debits')!r}"
         )
+
+
+def controler_perimetre(facture: dict):
+    """Refuse ce que le palier 0 ne sait pas encore produire correctement (ValueError)."""
+    numero = facture["numero_facture"]
+    for controle in (_controler_devise, _controler_type_document,
+                     _controler_autoliquidation, _controler_option_debits):
+        controle(numero, facture)
+
+
+def _categorie_tva(ligne: dict) -> str:
+    """Code de catégorie de TVA de la ligne, sans espaces et en majuscules (« s » donne « S »)."""
+    return (_texte(ligne.get("code_categorie_tva")) or "").upper()
 
 
 # --- Calculs -----------------------------------------------------------------
@@ -163,11 +208,11 @@ def controler_lignes(facture: dict, calculees: list):
 
 
 def calculer_totaux(lignes: list) -> dict:
-    """Totaux recalculés depuis les lignes ; la TVA est calculée sur le total par taux, arrondie une fois."""
+    """Totaux recalculés depuis les lignes ; TVA calculée sur le total de chaque taux, arrondie une fois."""
     bases = defaultdict(Decimal)
     for element in lignes:
         ligne = element["ligne"]
-        bases[(ligne["code_categorie_tva"], _taux(ligne["taux_tva"]))] += element["total"]
+        bases[(_categorie_tva(ligne), _taux(ligne["taux_tva"]))] += element["total"]
     recapitulatif = [
         {"categorie": categorie, "taux": taux, "base": base, "tva": _arrondi(base * taux / 100)}
         for (categorie, taux), base in bases.items()
@@ -197,9 +242,27 @@ def controler_totaux(facture: dict, totaux: dict):
 
 # --- Blocs du XML ------------------------------------------------------------
 
+def _nature(facture: dict):
+    """Nature de l'opération normalisée (BIENS, SERVICES, MIXTE), ou None si vide.
+
+    Même normalisation que controles_fr : strip() puis upper(). Valeur inconnue : ValueError.
+    """
+    nature = _texte(facture.get("nature_operation"))
+    if not nature:
+        return None
+    cle = nature.upper()
+    if cle not in NATURES_OPERATION:
+        raise ValueError(f"{facture['numero_facture']} : nature_operation inconnue : {nature}")
+    return cle
+
+
 def en_tete(racine, facture: dict):
-    """BT-24 (profil), BT-1, BT-3, BT-2 et notes BT-22."""
+    """BT-23 (cadre de facturation), BT-24 (profil), BT-1, BT-3, BT-2 et notes BG-1."""
     contexte = _ajouter(racine, "rsm:ExchangedDocumentContext")
+    nature = _nature(facture)
+    if nature:
+        processus = _ajouter(contexte, "ram:BusinessProcessSpecifiedDocumentContextParameter")
+        _ajouter(processus, "ram:ID", CADRES_FACTURATION[nature])  # BT-23, BR-FR-08
     parametre = _ajouter(contexte, "ram:GuidelineSpecifiedDocumentContextParameter")
     _ajouter(parametre, "ram:ID", PROFIL)
 
@@ -207,29 +270,33 @@ def en_tete(racine, facture: dict):
     _ajouter(document, "ram:ID", _texte(facture["numero_facture"]))
     _ajouter(document, "ram:TypeCode", "380")  # seul type pris en charge (controler_perimetre)
     _date_avec_format(document, "ram:IssueDateTime", facture["date_emission"])
-    for note in notes_bt22(facture):
-        _ajouter(_ajouter(document, "ram:IncludedNote"), "ram:Content", note)
+    for contenu, code in notes_bg1(facture):
+        note = _ajouter(document, "ram:IncludedNote")
+        _ajouter(note, "ram:Content", contenu)  # BT-22
+        if code:
+            _ajouter(note, "ram:SubjectCode", code)  # BT-21, après Content (ordre du XSD)
 
 
-def notes_bt22(facture: dict) -> list:
-    """Mentions françaises sans code EN 16931, portées en notes BT-22 (une par mention, sans BT-21).
+def notes_bg1(facture: dict) -> list:
+    """Notes de la facture (BG-1), en couples (contenu BT-22, code de sujet BT-21 ou None).
 
-    À VÉRIFIER face aux spécifications françaises : ni le code de sujet BT-21 ni le code BT-8
-    ne sont utilisés, faute de source dans docs/04.
+    - Nature de l'opération et option débits : pas de code de sujet connu, note sans BT-21.
+      À VÉRIFIER face aux spécifications françaises (libellés ; BT-8 non utilisé).
+    - Escompte, pénalités, indemnité : codes AAB, PMD, PMT (BR-FR-05, BR-FR-06).
+      Colonne vide : pas de note.
+    - Type de traitement : note BAR (BR-FR-20).
     """
     notes = []
-    nature = _texte(facture.get("nature_operation"))
+    nature = _nature(facture)
     if nature:
-        cle = nature.upper()  # nature est déjà strip() ; même normalisation que controles_fr
-        if cle not in NATURES_OPERATION:
-            raise ValueError(f"{facture['numero_facture']} : nature_operation inconnue : {nature}")
-        notes.append(NATURES_OPERATION[cle])  # À VÉRIFIER (spécifications françaises)
+        notes.append((NATURES_OPERATION[nature], None))
     if _normaliser(facture.get("option_tva_debits")) == "oui":
-        notes.append(NOTE_OPTION_DEBITS)  # À VÉRIFIER (spécifications françaises)
-    for champ in ("escompte", "penalites_retard", "indemnite_recouvrement"):  # À VÉRIFIER
+        notes.append((NOTE_OPTION_DEBITS, None))
+    for code, champ in CODES_MENTIONS:
         texte = _texte(facture.get(champ))
         if texte:
-            notes.append(texte)
+            notes.append((texte, code))
+    notes.append((TRAITEMENT_BAR, "BAR"))
     return notes
 
 
@@ -242,6 +309,26 @@ def _adresse(parent, code_postal, adresse, ville, pays):
             _ajouter(bloc, nom, _texte(valeur))
 
 
+def adresse_electronique(facture: dict, prefixe: str):
+    """BT-34 (vendeur) ou BT-49 (acheteur) : colonne *_adresse_electronique si remplie, sinon le SIREN.
+
+    Le SIREN seul est l'adresse la plus simple qui respecte BR-FR-21 (l'adresse commence par le SIREN).
+    Une adresse de la colonne est contrôlée (ValueError). Retourne None si les deux sont vides.
+    """
+    siren = _texte(facture.get(f"{prefixe}_siren"))
+    adresse = _texte(facture.get(f"{prefixe}_adresse_electronique"))
+    if not adresse:
+        return siren
+    colonne = f"{facture['numero_facture']} : {prefixe}_adresse_electronique {adresse!r}"
+    if siren and not adresse.startswith(siren):
+        raise ValueError(f"{colonne} ne commence pas par le SIREN {siren} (BR-FR-21)")
+    if not FORMAT_ADRESSE_ELECTRONIQUE.match(adresse):
+        raise ValueError(f"{colonne} : format refusé, lettres, chiffres, + - _ / seulement (BR-FR-23)")
+    if len(adresse) > LONGUEUR_MAX_ADRESSE_ELECTRONIQUE:
+        raise ValueError(f"{colonne} : plus de 125 caractères (BR-FR-25)")
+    return adresse
+
+
 def _partie(parent, nom_balise: str, facture: dict, prefixe: str):
     partie = _ajouter(parent, nom_balise)
     _ajouter(partie, "ram:Name", _texte(facture[f"{prefixe}_raison_sociale"]))
@@ -250,19 +337,24 @@ def _partie(parent, nom_balise: str, facture: dict, prefixe: str):
         _ajouter(_ajouter(partie, "ram:SpecifiedLegalOrganization"), "ram:ID", siren, schemeID="0002")
     _adresse(partie, facture.get(f"{prefixe}_cp"), facture.get(f"{prefixe}_adresse"),
              facture.get(f"{prefixe}_ville"), facture.get(f"{prefixe}_pays"))
+    adresse = adresse_electronique(facture, prefixe)
+    if adresse:
+        communication = _ajouter(partie, "ram:URIUniversalCommunication")
+        _ajouter(communication, "ram:URIID", adresse, schemeID=SCHEMA_ADRESSE_ELECTRONIQUE)
     tva = _texte(facture.get(f"{prefixe}_tva"))
     if tva:
-        # schemeID="VA" : VA = numéro de TVA (liste de codes des identifiants fiscaux), accepté par Mustang 2.26.0 le 20/10/2026, À VÉRIFIER
+        # schemeID="VA" : numéro de TVA, accepté par Mustang 2.26.0 le 20/10/2026.
+        # À VÉRIFIER dans la liste de codes officielle.
         _ajouter(_ajouter(partie, "ram:SpecifiedTaxRegistration"), "ram:ID", tva, schemeID="VA")
 
 
 def vendeur(accord, facture: dict):
-    """BG-4 : BT-27, BT-30, BT-31 ; BG-5 : BT-35, BT-37, BT-38, BT-40."""
+    """BG-4 : BT-27, BT-30, BT-34, BT-31 ; BG-5 : BT-35, BT-37, BT-38, BT-40."""
     _partie(accord, "ram:SellerTradeParty", facture, "vendeur")
 
 
 def acheteur(accord, facture: dict):
-    """BG-7 : BT-44, BT-47, BT-48 ; BG-8 : BT-50, BT-52, BT-53, BT-55 ; BT-13."""
+    """BG-7 : BT-44, BT-47, BT-49, BT-48 ; BG-8 : BT-50, BT-52, BT-53, BT-55 ; BT-13."""
     _partie(accord, "ram:BuyerTradeParty", facture, "acheteur")
     bon = _texte(facture.get("numero_bon_commande"))
     if bon:
@@ -288,7 +380,8 @@ def lignes(transaction, calculees: list):
     for element in calculees:
         ligne = element["ligne"]
         bloc = _ajouter(transaction, "ram:IncludedSupplyChainTradeLineItem")
-        _ajouter(_ajouter(bloc, "ram:AssociatedDocumentLineDocument"), "ram:LineID", _texte(ligne["numero_ligne"]))
+        document_ligne = _ajouter(bloc, "ram:AssociatedDocumentLineDocument")
+        _ajouter(document_ligne, "ram:LineID", _texte(ligne["numero_ligne"]))
         _ajouter(_ajouter(bloc, "ram:SpecifiedTradeProduct"), "ram:Name", _texte(ligne["designation"]))
 
         accord = _ajouter(bloc, "ram:SpecifiedLineTradeAgreement")
@@ -298,15 +391,17 @@ def lignes(transaction, calculees: list):
             remise = _ajouter(brut, "ram:AppliedTradeAllowanceCharge")
             _ajouter(_ajouter(remise, "ram:ChargeIndicator"), "udt:Indicator", "false")
             _ajouter(remise, "ram:ActualAmount", _montant(element["remise"]))  # BT-147
-        _ajouter(_ajouter(accord, "ram:NetPriceProductTradePrice"), "ram:ChargeAmount", _montant(element["net"]))
+        prix_net = _ajouter(accord, "ram:NetPriceProductTradePrice")
+        _ajouter(prix_net, "ram:ChargeAmount", _montant(element["net"]))  # BT-146
 
         livraison_ligne = _ajouter(bloc, "ram:SpecifiedLineTradeDelivery")
-        _ajouter(livraison_ligne, "ram:BilledQuantity", _quantite(ligne["quantite"]), unitCode=_texte(ligne["unite_code"]))
+        _ajouter(livraison_ligne, "ram:BilledQuantity", _quantite(ligne["quantite"]),
+                 unitCode=_texte(ligne["unite_code"]))
 
         reglement = _ajouter(bloc, "ram:SpecifiedLineTradeSettlement")
         taxe = _ajouter(reglement, "ram:ApplicableTradeTax")
         _ajouter(taxe, "ram:TypeCode", "VAT")
-        _ajouter(taxe, "ram:CategoryCode", _texte(ligne["code_categorie_tva"]))
+        _ajouter(taxe, "ram:CategoryCode", _categorie_tva(ligne))
         _ajouter(taxe, "ram:RateApplicablePercent", _montant(_taux(ligne["taux_tva"])))
         somme = _ajouter(reglement, "ram:SpecifiedTradeSettlementLineMonetarySummation")
         _ajouter(somme, "ram:LineTotalAmount", _montant(element["total"]))

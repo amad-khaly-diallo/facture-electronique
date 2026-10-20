@@ -206,14 +206,17 @@ def test_notes_041_une_par_mention_avec_libelles_exacts(facture_par_numero, ns):
         facture["escompte"],
         facture["penalites_retard"],
         facture["indemnite_recouvrement"],
+        "B2B",  # note BAR, étape 8b
     ]
     contenus = _contenus_notes(racine, ns)
     assert sorted(contenus) == sorted(attendues), "une note par mention, option débits absente (valeur Non)"
 
 
-def test_notes_sans_code_sujet_bt21(facture_par_numero, ns):
+def test_notes_codes_sujet_bt21_limites_aux_codes_du_schematron(facture_par_numero, ns):
+    """Étape 8b : codes de sujet AAB, PMD, PMT (BR-FR-05) et BAR (BR-FR-20). Aucun autre code inventé."""
     racine = _xml(facture_par_numero, "F2026-041")
-    assert racine.xpath("//ram:IncludedNote/ram:SubjectCode", namespaces=ns) == []
+    codes = [c.text for c in racine.xpath("//ram:IncludedNote/ram:SubjectCode", namespaces=ns)]
+    assert sorted(codes) == ["AAB", "BAR", "PMD", "PMT"]
 
 
 @pytest.mark.parametrize("nature, libelle", [
@@ -257,7 +260,7 @@ def test_note_option_tva_debits_presente_si_oui(facture_par_numero, ns):
     facture["option_tva_debits"] = "Oui"
     contenus = _contenus_notes(_xml_de(facture), ns)
     assert contenus.count("Option pour le paiement de la taxe d'après les débits") == 1
-    assert len(contenus) == 5
+    assert len(contenus) == 6  # 5 mentions + note BAR (étape 8b)
 
 
 @pytest.mark.parametrize("valeur", ["Non"])
@@ -303,7 +306,11 @@ def test_vendeur_adresse_041(facture_par_numero, ns):
 
 def test_ordre_des_enfants_du_vendeur(facture_par_numero, ns):
     vendeur = _un_noeud(_xml(facture_par_numero, "F2026-041"), VENDEUR, ns)
-    assert _noms_enfants(vendeur) == ["Name", "SpecifiedLegalOrganization", "PostalTradeAddress", "SpecifiedTaxRegistration"]
+    assert _noms_enfants(vendeur) == [
+        "Name", "SpecifiedLegalOrganization", "PostalTradeAddress",
+        "URIUniversalCommunication",  # BT-34, étape 8b
+        "SpecifiedTaxRegistration",
+    ]
 
 
 def test_ordre_des_enfants_de_l_adresse(facture_par_numero, ns):
