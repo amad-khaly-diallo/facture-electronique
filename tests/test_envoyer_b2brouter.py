@@ -794,3 +794,152 @@ def test_import_refuse_un_account_id_non_numerique_sans_appel(config_test, appel
     with pytest.raises(SystemExit):
         api.importer_facture(str(fichier))
     assert appels == []
+
+
+# ---------------------------------------------------------------------------
+# Vendeur privé : option --vendeur-prive (plan 2026-10-20, section 3 étape 5 et section 4.5).
+# Les fichiers privés sont de faux fichiers dans tmp_path, avec des valeurs sentinelles fictives ; aucun test
+# n'ouvre data/prive/ (surveiller_ouvertures l'interdit). Module testé : src/envoyer_b2brouter.py (dev-api).
+# ---------------------------------------------------------------------------
+from tests.aide_vendeur_prive import (ecrire_faux, faux_vendeur, pointer_vers, surveiller_ouvertures,  # noqa: E402
+                                      SENTINELLES)
+
+PDF_PRIVE = b"%PDF-1.7 factice prive"
+XML_PRIVE = b"<xml>prive</xml>"
+PDF_FICTIF_NON_PRIVE = b"%PDF-1.7 factice fictif"
+
+
+def _sans_sentinelle_ni_cle(capsys):
+    capture = capsys.readouterr()
+    for secret in SENTINELLES + (CLE_FACTICE,):
+        assert secret not in capture.out, f"{secret} dans la sortie standard"
+        assert secret not in capture.err, f"{secret} dans la sortie d'erreur"
+    return capture
+
+
+@pytest.fixture
+def sortie_privee(monkeypatch, tmp_path):
+    """SORTIE -> tmp_path/sortie ; fichiers privés factices dans sortie/prive/ ; un fichier non privé de même
+    numéro dans sortie/ pour détecter tout repli."""
+    sortie = tmp_path / "sortie"
+    (sortie / "prive").mkdir(parents=True)
+    (sortie / "prive" / "F2026-045.pdf").write_bytes(PDF_PRIVE)
+    (sortie / "prive" / "F2026-045.xml").write_bytes(XML_PRIVE)
+    (sortie / "F2026-045.pdf").write_bytes(PDF_FICTIF_NON_PRIVE)
+    (sortie / "F2026-045.xml").write_bytes(b"<xml>fictif</xml>")
+    monkeypatch.setattr(api, "SORTIE", sortie)
+    return sortie
+
+
+def _faux_prive(monkeypatch, tmp_path, contenu=None):
+    """Écrit un faux vendeur.json dans tmp_path/entree et fait pointer VENDEUR_PRIVE dessus."""
+    faux = ecrire_faux(tmp_path / "entree", contenu)
+    pointer_vers(monkeypatch, faux, api)
+    return faux
+
+
+def test_main_vendeur_prive_importe_le_pdf_du_dossier_prive(config_test, appels, sortie_privee, capsys, monkeypatch,
+                                                           tmp_path):
+    _faux_prive(monkeypatch, tmp_path)
+    with surveiller_ouvertures(monkeypatch):
+        code = api.main(["importer", "F2026-045", "--vendeur-prive"])
+    assert code == 0
+    assert len(appels) == 1
+    assert appels[0]["methode"] == "post"
+    assert appels[0]["url"] == URL_IMPORT
+    assert appels[0]["data"] == PDF_PRIVE, "le fichier de output/prive/ et non celui de output/"
+    assert appels[0]["params"]["send_after_import"] == "false"
+    sortie = _sans_sentinelle_ni_cle(capsys).out
+    assert "id : 1" in sortie
+
+
+def test_main_vendeur_prive_format_xml_importe_le_xml_du_dossier_prive(config_test, appels, sortie_privee, capsys,
+                                                                      monkeypatch, tmp_path):
+    _faux_prive(monkeypatch, tmp_path)
+    assert api.main(["importer", "F2026-045", "--vendeur-prive", "--format", "xml"]) == 0
+    assert len(appels) == 1
+    assert appels[0]["data"] == XML_PRIVE
+    _sans_sentinelle_ni_cle(capsys)
+
+
+def test_main_vendeur_prive_controle_les_mentions_de_la_facture_fusionnee(config_test, appels, monkeypatch,
+                                                                         sortie_privee, tmp_path, capsys):
+    _faux_prive(monkeypatch, tmp_path, {**faux_vendeur(), "vendeur_siren": "123456789"})
+    assert api.main(["importer", "F2026-045", "--vendeur-prive"]) == 1
+    capture = _sans_sentinelle_ni_cle(capsys)
+    assert "vendeur_siren:invalide" in capture.err
+    assert appels == []
+
+
+def test_main_vendeur_prive_fichier_absent_code_1_sans_appel(config_test, appels, sortie_privee, monkeypatch,
+                                                            tmp_path, capsys):
+    pointer_vers(monkeypatch, tmp_path / "entree" / "absent.json", api)
+    assert api.main(["importer", "F2026-045", "--vendeur-prive"]) == 1
+    _sans_sentinelle_ni_cle(capsys)
+    assert appels == []
+
+
+def test_main_vendeur_prive_sans_fichier_genere_ne_se_replie_pas_sur_le_fichier_fictif(
+        config_test, appels, sortie_privee, capsys, monkeypatch, tmp_path):
+    """output/prive/ vide mais output/F2026-045.pdf présent : FileNotFoundError, donc code 1, aucun appel."""
+    _faux_prive(monkeypatch, tmp_path)
+    for fichier in (sortie_privee / "prive").iterdir():
+        fichier.unlink()
+    assert api.main(["importer", "F2026-045", "--vendeur-prive"]) == 1
+    assert appels == []
+    _sans_sentinelle_ni_cle(capsys)
+
+
+def test_importer_depuis_tableur_vendeur_prive_leve_file_not_found_sans_repli(config_test, appels, sortie_privee,
+                                                                             monkeypatch, tmp_path):
+    faux = _faux_prive(monkeypatch, tmp_path)
+    for fichier in (sortie_privee / "prive").iterdir():
+        fichier.unlink()
+    with pytest.raises(FileNotFoundError):
+        api.importer_depuis_tableur("F2026-045", "pdf", vendeur_prive=faux)
+    assert appels == []
+
+
+def test_importer_depuis_tableur_accepte_le_parametre_vendeur_prive(config_test, appels, sortie_privee,
+                                                                   monkeypatch, tmp_path):
+    faux = _faux_prive(monkeypatch, tmp_path)
+    resultat = api.importer_depuis_tableur("F2026-045", "pdf", vendeur_prive=faux)
+    assert resultat == {"id": 1, "state": "new"}
+    assert appels[0]["data"] == PDF_PRIVE
+
+
+def test_importer_depuis_tableur_sans_vendeur_prive_envoie_le_fichier_de_output(config_test, appels, sortie_privee,
+                                                                               factures):
+    """Sans option, F2026-045 est contrôlée avec son vendeur fictif (franchise : pas de numéro de TVA exigé)
+    et part avec le fichier de output/, jamais celui de output/prive/."""
+    api.importer_depuis_tableur("F2026-045", "pdf", factures=factures, dossier=sortie_privee)
+    assert len(appels) == 1
+    assert appels[0]["data"] == PDF_FICTIF_NON_PRIVE
+
+
+def test_main_sans_option_importe_le_fichier_de_output_et_n_ouvre_pas_le_fichier_prive(
+        config_test, appels, sortie_privee, capsys, monkeypatch, tmp_path):
+    _faux_prive(monkeypatch, tmp_path)
+    with surveiller_ouvertures(monkeypatch) as ouverts:
+        code = api.main(["importer", "F2026-045"])
+    assert code == 0
+    assert len(appels) == 1
+    assert appels[0]["data"] == PDF_FICTIF_NON_PRIVE
+    assert [chemin for chemin in ouverts if "vendeur.json" in chemin] == []
+    _sans_sentinelle_ni_cle(capsys)
+
+
+def test_main_vendeur_prive_043_reste_refusee_pour_l_acheteur(config_test, appels, sortie_privee, capsys,
+                                                             monkeypatch, tmp_path):
+    _faux_prive(monkeypatch, tmp_path)
+    assert api.main(["importer", "F2026-043", "--vendeur-prive"]) == 1
+    capture = _sans_sentinelle_ni_cle(capsys)
+    assert "acheteur_siren" in capture.err
+    assert appels == []
+
+
+def test_main_vendeur_prive_n_envoie_jamais_la_facture(config_test, appels, sortie_privee, monkeypatch, tmp_path):
+    _faux_prive(monkeypatch, tmp_path)
+    api.main(["importer", "F2026-045", "--vendeur-prive"])
+    assert len(appels) == 1, "l'import doit avoir eu lieu pour que ce test ait un sens"
+    assert appels[0]["params"]["send_after_import"] == "false"

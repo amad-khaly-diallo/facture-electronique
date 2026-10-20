@@ -8,6 +8,7 @@ Les codes BT renvoient à docs/04-reforme-facture-electronique.md.
 
 Lancement : python src/generer_xml.py  (écrit un fichier par facture dans output/)
 """
+import argparse
 import re
 import sys
 from collections import defaultdict
@@ -16,8 +17,8 @@ from pathlib import Path
 
 from lxml import etree
 
-from controles_fr import est_entrepreneur_individuel
-from lire_tableur import lire_factures
+from controles_fr import controler_mentions, est_en_franchise, est_entrepreneur_individuel
+from lire_tableur import appliquer_vendeur_prive, lire_factures, lire_vendeur_prive
 
 SORTIE = Path(__file__).resolve().parent.parent / "output"
 
@@ -173,13 +174,37 @@ def _controler_pays(numero: str, facture: dict):
 
 
 def _controler_categories_tva(numero: str, facture: dict):
-    """Palier 0 : taux normal (S) seulement. Les autres catégories exigent un motif d'exonération (BT-120)
-    et des règles (BR-E, BR-Z, BR-AE...) que le générateur n'écrit pas encore."""
+    """Palier 0 : une facture tout en taux normal (S), ou en franchise en base (E avec VATEX-FR-FRANCHISE).
+    Les autres catégories, un E sans le code de franchise et un mélange S et E exigent des règles
+    (BR-E, BR-Z, BR-AE...) que le générateur n'écrit pas encore."""
+    if est_en_franchise(facture):
+        _controler_ventilation_e(numero, facture)
+        return
     for ligne in facture["lignes"]:
         categorie = _categorie_tva(ligne)
         if categorie != "S":
             raise ValueError(f"{numero} ligne {ligne.get('numero_ligne')} : catégorie de TVA {categorie} "
-                             "hors périmètre du palier 0 (taux normal S seulement)")
+                             "hors périmètre du palier 0 (taux normal S ou franchise en base seulement)")
+
+
+def _controler_ventilation_e(numero: str, facture: dict):
+    """Franchise : taux nul sur chaque ligne E (BR-E-05) et un seul texte et un seul code pour toutes les
+    lignes (une seule ventilation E, BR-E-01). Sinon ValueError « hors périmètre »."""
+    reference = facture["lignes"][0]
+    for ligne in facture["lignes"]:
+        position = ligne.get("numero_ligne")
+        if _decimal(ligne["taux_tva"]) != 0:
+            raise ValueError(f"{numero} ligne {position} : taux de TVA non nul sur une ligne E "
+                             "(BR-E-05), hors périmètre du palier 0")
+        if (_texte(ligne.get("motif_exoneration")) != _texte(reference.get("motif_exoneration"))
+                or _code_exoneration(ligne) != _code_exoneration(reference)):
+            raise ValueError(f"{numero} ligne {position} : motif ou code d'exonération différent de la "
+                             "première ligne (une seule ventilation E, BR-E-01), hors périmètre du palier 0")
+
+
+def _code_exoneration(ligne: dict) -> str:
+    """Code BT-121 de la ligne, sans espaces et en majuscules."""
+    return (_texte(ligne.get("motif_exoneration_code")) or "").upper()
 
 
 def controler_perimetre(facture: dict):
@@ -237,6 +262,11 @@ def calculer_totaux(lignes: list) -> dict:
         {"categorie": categorie, "taux": taux, "base": base, "tva": _arrondi(base * taux / 100)}
         for (categorie, taux), base in bases.items()
     ]
+    premiere_e = next((e["ligne"] for e in lignes if _categorie_tva(e["ligne"]) == "E"), None)
+    for r in recapitulatif:
+        if r["categorie"] == "E":  # une seule ventilation E (BR-E-01) : motif de la première ligne E
+            r["motif"] = _texte(premiere_e.get("motif_exoneration"))
+            r["code_motif"] = _code_exoneration(premiere_e)  # cohérence contrôlée par controler_perimetre
     somme_lignes = sum((e["total"] for e in lignes), Decimal("0.00"))
     tva = sum((r["tva"] for r in recapitulatif), Decimal("0.00"))
     return {
@@ -397,6 +427,9 @@ def _partie(parent, nom_balise: str, facture: dict, prefixe: str):
         # schemeID="VA" : numéro de TVA, accepté par Mustang 2.26.0 le 20/10/2026.
         # À VÉRIFIER dans la liste de codes officielle.
         _ajouter(_ajouter(partie, "ram:SpecifiedTaxRegistration"), "ram:ID", tva, schemeID="VA")
+    elif prefixe == "vendeur" and siren and est_en_franchise(facture):
+        # BT-32 : sans numéro de TVA, le SIREN est répété avec schemeID="FC" (BR-E-02, BR-FR-CO-16).
+        _ajouter(_ajouter(partie, "ram:SpecifiedTaxRegistration"), "ram:ID", siren, schemeID="FC")
 
 
 def vendeur(accord, facture: dict):
@@ -464,8 +497,12 @@ def recapitulatif_tva(reglement, totaux: dict):
         bloc = _ajouter(reglement, "ram:ApplicableTradeTax")
         _ajouter(bloc, "ram:CalculatedAmount", _montant(r["tva"]))
         _ajouter(bloc, "ram:TypeCode", "VAT")
+        if r.get("motif"):
+            _ajouter(bloc, "ram:ExemptionReason", r["motif"])  # BT-120
         _ajouter(bloc, "ram:BasisAmount", _montant(r["base"]))
         _ajouter(bloc, "ram:CategoryCode", r["categorie"])
+        if r.get("code_motif"):
+            _ajouter(bloc, "ram:ExemptionReasonCode", r["code_motif"])  # BT-121
         _ajouter(bloc, "ram:RateApplicablePercent", _montant(r["taux"]))
 
 
@@ -542,5 +579,74 @@ def ecrire_factures():
     ecrire_sans_collision(lire_factures(), SORTIE, "xml", generer_xml)
 
 
+def ecrire_facture_vendeur_prive(numero: str, fabriquer, extension: str, sortie: Path) -> Path:
+    """Écrit `sortie/prive/<numero>.<extension>` pour la facture `numero`, avec le vendeur du fichier privé.
+
+    Aucun repli sur le vendeur fictif : si le fichier privé manque ou est invalide, l'exception remonte et
+    rien n'est écrit. `fabriquer(facture)` rend les octets (generer_xml ou creer_facturx).
+    Les messages d'erreur ne citent aucune valeur du fichier privé : seuls des noms de champs.
+    """
+    vendeur_prive = lire_vendeur_prive()
+    factures = None
+    try:
+        factures = lire_factures()
+    except FileNotFoundError:
+        pass
+    if factures is None:  # distinct du fichier vendeur privé absent (lancer_commande)
+        raise ValueError("tableur absent")
+    facture = next((f for f in factures if _texte(f.get("numero_facture")) == numero), None)
+    if facture is None:
+        raise ValueError(f"facture {numero} introuvable dans le tableur")
+    facture = appliquer_vendeur_prive(facture, vendeur_prive)
+    anomalies = controler_mentions(facture)
+    if anomalies:  # noms de champs seulement, jamais une valeur
+        raise ValueError(f"{numero} : mentions manquantes ou invalides : " + ", ".join(anomalies))
+    contenu = None
+    try:
+        contenu = fabriquer(facture)
+    except ValueError:  # les messages du générateur peuvent citer une valeur : on les masque ici
+        pass
+    if contenu is None:  # levée hors du bloc except : ni __cause__ ni __context__
+        raise ValueError(f"{numero} : génération refusée (détail masqué, il pourrait citer une valeur privée)")
+    dossier = sortie / "prive"
+    dossier.mkdir(parents=True, exist_ok=True)
+    chemin = dossier / f"{nom_de_fichier(numero)}.{extension}"
+    chemin.write_bytes(contenu)
+    return chemin
+
+
+def lancer_commande(argv: list, fabriquer, extension: str, sortie: Path) -> "int | None":
+    """Commande commune à generer_xml et creer_facturx.
+
+    Avec `--vendeur-prive` : rend 0 si le fichier est écrit, 1 avec un message court sur stderr si le fichier
+    privé est absent ou invalide, ou si le tableur est absent (rien n'est écrit).
+    Rend None quand l'option est absente : ce n'est pas un code de sortie, cela veut dire « rien traité ici,
+    l'appelant (main) fait son traitement habituel ». main, lui, rend toujours un entier."""
+    analyseur = argparse.ArgumentParser(description="Écrit un fichier par facture du tableur.")
+    analyseur.add_argument("--vendeur-prive", metavar="NUMERO",
+                           help="écrit seulement cette facture, avec le vendeur du fichier privé, dans output/prive/")
+    options = analyseur.parse_args(argv)
+    if options.vendeur_prive is None:
+        return None
+    try:
+        chemin = ecrire_facture_vendeur_prive(options.vendeur_prive, fabriquer, extension, sortie)
+    except FileNotFoundError:  # seul lire_vendeur_prive lève celle-ci (le tableur absent devient ValueError)
+        print("Refusé : fichier vendeur privé absent.", file=sys.stderr)
+        return 1
+    except ValueError as erreur:
+        print(f"Refusé : {erreur}", file=sys.stderr)
+        return 1
+    print(f"Écrit : {chemin}")
+    return 0
+
+
+def main(argv=None) -> int:
+    code = lancer_commande(sys.argv[1:] if argv is None else argv, generer_xml, "xml", SORTIE)
+    if code is None:  # sans option : comportement d'origine
+        ecrire_factures()
+        return 0
+    return code
+
+
 if __name__ == "__main__":
-    ecrire_factures()
+    sys.exit(main(sys.argv[1:]))

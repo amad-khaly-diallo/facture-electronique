@@ -14,6 +14,7 @@ Déroulé de creer_facturx(facture) :
 Lancement : python src/creer_facturx.py  (écrit output/<numero>.pdf pour chaque facture complète)
 """
 import os
+import sys
 from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
@@ -36,8 +37,8 @@ from reportlab.platypus.doctemplate import LayoutError
 
 from controles_fr import controler_mentions
 from generer_xml import (NATURES_OPERATION, NOTE_OPTION_DEBITS, _nature, _normaliser, _texte, calculer_lignes,
-                         calculer_totaux, generer_xml, informations_legales_vendeur, montant_fr,
-                         ecrire_sans_collision)
+                         calculer_totaux, ecrire_sans_collision, generer_xml,
+                         informations_legales_vendeur, lancer_commande, montant_fr)
 from lire_tableur import lire_factures
 
 SORTIE = Path(__file__).resolve().parent.parent / "output"
@@ -201,8 +202,9 @@ def _tableau_lignes(calculees: list) -> Table:
 def _totaux(totaux: dict) -> Table:
     lignes = [[_p("Total HT"), _p(montant_fr(totaux["total_ht"]), STYLE_DROITE)]]
     for r in totaux["recapitulatif"]:
-        lignes.append([_p(f"TVA {_nombre_fr(r['taux'])} % sur {montant_fr(r['base'])}"),
-                       _p(montant_fr(r["tva"]), STYLE_DROITE)])
+        # Franchise : la ligne porte la mention (décision 6 du plan), pas « TVA 0 % sur... » qui ferait lire un taux.
+        libelle = r.get("motif") or f"TVA {_nombre_fr(r['taux'])} % sur {montant_fr(r['base'])}"
+        lignes.append([_p(libelle), _p(montant_fr(r["tva"]), STYLE_DROITE)])
     lignes += [[_p("Total TTC", STYLE_GRAS), _p(montant_fr(totaux["total_ttc"]), STYLE_DROITE)],
                [_p("Net à payer", STYLE_GRAS), _p(montant_fr(totaux["montant_a_payer"]), STYLE_DROITE)]]
     tableau = Table(lignes, colWidths=[60 * mm, 30 * mm], hAlign="RIGHT")
@@ -211,7 +213,7 @@ def _totaux(totaux: dict) -> Table:
     return tableau
 
 
-def _paiement_et_mentions(facture: dict) -> list:
+def _paiement_et_mentions(facture: dict, totaux: dict) -> list:
     """Conditions de paiement, échéance et mentions légales (escompte, pénalités, indemnité, débits)."""
     blocs = [_p("Paiement", STYLE_GRAS)]
     if _texte(facture.get("conditions_paiement")):
@@ -224,6 +226,9 @@ def _paiement_et_mentions(facture: dict) -> list:
             blocs.append(_p(f"{libelle} : {_texte(facture[champ])}"))
     if _normaliser(facture.get("option_tva_debits")) == "oui":
         blocs.append(_p(NOTE_OPTION_DEBITS))
+    for r in totaux["recapitulatif"]:
+        if r.get("motif"):  # franchise en base de TVA : texte du tableur (BT-120), jamais écrit par le code
+            blocs.append(_p(r["motif"]))
     return blocs
 
 
@@ -239,7 +244,7 @@ def dessiner_pdf(facture: dict, calculees: list, totaux: dict) -> bytes:
     contenu = _en_tete(facture) + _livraison(facture)
     contenu += [Spacer(1, 6 * mm), _tableau_lignes(calculees), Spacer(1, 4 * mm), _totaux(totaux),
                 Spacer(1, 6 * mm)]
-    contenu += _paiement_et_mentions(facture)
+    contenu += _paiement_et_mentions(facture, totaux)
     contenu += [Spacer(1, 8 * mm),
                 _p("Facture électronique au format Factur-X (profil EN 16931) : "
                    "les données structurées sont jointes au fichier (factur-x.xml).", STYLE_PETIT)]
@@ -318,5 +323,16 @@ def ecrire_factures():
     ecrire_sans_collision(lire_factures(), SORTIE, "pdf", creer_facturx)
 
 
+def main(argv=None) -> int:
+    """Sans option : un PDF par facture du tableur, dans SORTIE. Avec `--vendeur-prive NUMERO` : seulement
+    cette facture, avec le vendeur du fichier privé, dans SORTIE/prive (code 1 et message court si le
+    fichier privé est absent ou invalide ; rien n'est écrit, jamais de repli sur le vendeur fictif)."""
+    code = lancer_commande(sys.argv[1:] if argv is None else argv, creer_facturx, "pdf", SORTIE)
+    if code is None:
+        ecrire_factures()
+        return 0
+    return code
+
+
 if __name__ == "__main__":
-    ecrire_factures()
+    sys.exit(main(sys.argv[1:]))

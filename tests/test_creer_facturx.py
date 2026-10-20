@@ -317,3 +317,89 @@ def test_generer_xml_ecrit_aussi_sans_collision(facture_par_numero, tmp_path, mo
     premiere, seconde = facture_par_numero("F2026-041"), facture_par_numero("F2026-041")
     seconde["numero_facture"] = "F2026/041"
     assert _ecrire(module, [premiere, seconde], tmp_path, monkeypatch) == ["F2026-041.xml"]
+
+
+# --- F2026-045 : franchise en base de TVA (plan 2026-10-20, section 4.4) -----------------------------------
+# Décision 6 d'Amad (recommandation validée) : la ligne de TVA des totaux porte la mention, pas « TVA 0 % sur... ».
+
+MENTION_FRANCHISE = "TVA non applicable, art. 293 B du CGI"
+
+
+def _pdf045(facture_par_numero) -> bytes:
+    return creer_facturx(facture_par_numero("F2026-045"))
+
+
+def test_franchise_xml_embarque_identique_a_generer_xml(facture_par_numero):
+    pdf = _pdf045(facture_par_numero)
+    nom, xml = facturx.get_xml_from_pdf(pdf, check_xsd=True)
+    assert nom == "factur-x.xml"
+    assert xml == generer_xml(facture_par_numero("F2026-045"))
+
+
+def test_franchise_reconnue_comme_factur_x_en16931(facture_par_numero):
+    from lxml import etree
+
+    _, xml = facturx.get_xml_from_pdf(_pdf045(facture_par_numero))
+    racine = etree.fromstring(xml)
+    assert facturx.get_flavor(racine) == "factur-x"
+    assert facturx.get_level(racine) == "en16931"
+
+
+def test_franchise_polices_incorporees(facture_par_numero):
+    lecteur = PdfReader(BytesIO(_pdf045(facture_par_numero)))
+    for page in lecteur.pages:
+        for police in page["/Resources"]["/Font"].values():
+            police = police.get_object()
+            descendante = police.get("/DescendantFonts")
+            descripteur = (descendante[0].get_object() if descendante else police)["/FontDescriptor"]
+            assert "/FontFile2" in descripteur.get_object(), police["/BaseFont"]
+
+
+def test_franchise_la_mention_est_dans_le_bloc_mentions_legales(facture_par_numero):
+    texte = _texte_pdf(_pdf045(facture_par_numero))
+    assert "Mentions légales" in texte
+    assert MENTION_FRANCHISE in texte.split("Mentions légales", 1)[1]
+
+
+def test_franchise_identite_du_vendeur_en_clair(facture_par_numero):
+    texte = _texte_pdf(_pdf045(facture_par_numero))
+    for attendu in ("Julie Morel EI", "SIREN 123456782", "Entrepreneur individuel (EI)", "8 rue des Lilas", "Meaux"):
+        assert attendu in texte, attendu
+
+
+def test_franchise_pas_de_numero_de_tva_pour_le_vendeur(facture_par_numero):
+    """Seul le numéro de TVA du client (Boulangerie Martin SAS) est affiché."""
+    texte = _texte_pdf(_pdf045(facture_par_numero))
+    assert texte.count("N° TVA intracommunautaire") == 1
+    assert "N° TVA intracommunautaire FR59902118769" in texte
+
+
+def test_franchise_totaux_sans_taux_zero_affiche(facture_par_numero):
+    texte = _texte_pdf(_pdf045(facture_par_numero))
+    assert "TVA 0 % sur" not in texte, "la ligne de TVA des totaux ne doit pas laisser lire un taux zéro"
+
+
+def test_franchise_totaux_montant_de_tva_nul_et_net_a_payer(facture_par_numero):
+    import re
+
+    texte = _texte_pdf(_pdf045(facture_par_numero))
+    assert re.search(r"(?<!\d)0,00 €", texte), "montant de TVA 0,00 € attendu"
+    assert "Total HT 1 080,00 €" in texte
+    assert "Total TTC 1 080,00 €" in texte
+    assert "Net à payer 1 080,00 €" in texte
+
+
+def test_franchise_le_pdf_affiche_le_texte_du_tableur(facture_par_numero):
+    f = facture_par_numero("F2026-045")
+    for ligne in f["lignes"]:
+        ligne["motif_exoneration"] = "Mention modifiée pour le test"
+    texte = _texte_pdf(creer_facturx(f))
+    assert "Mention modifiée pour le test" in texte
+    assert MENTION_FRANCHISE not in texte
+
+
+@pytest.mark.parametrize("numero", VALIDES)
+def test_pas_de_mention_de_franchise_sur_une_facture_avec_tva(pdfs, numero):
+    texte = _texte_pdf(pdfs[numero])
+    assert "293 B" not in texte
+    assert "TVA non applicable" not in texte

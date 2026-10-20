@@ -1,6 +1,9 @@
 # Secrets
 .env
 
+# Données réelles de l'EI d'Amad, jamais versionnées
+data/prive/
+
 # Python
 .venv/
 __pycache__/
@@ -18,6 +21,9 @@ outils/*.jar
 
 # macOS
 .DS_Store
+
+# Fichiers verrous d'Excel (contiennent le nom d'utilisateur)
+~$*
 
 # Documentation et configuration de travail, gardées en local
 # (README.md reste versionné : c'est la page d'accueil du dépôt)

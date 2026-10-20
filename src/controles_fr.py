@@ -35,7 +35,14 @@ Règles à appliquer :
       BR-FR-15, taux > 0 en S et nul ailleurs ; motif_exoneration exigé en E, AE, K, G, O ;
     - il faut une date d'échéance ou des conditions de paiement : date_echeance OU conditions_paiement,
       au moins l'un des deux (sinon "date_echeance_ou_conditions_paiement") ;
-    - vendeur_tva obligatoire dès qu'une ligne est en catégorie S (BR-S-02), ou si total_ht > 150 € HT ;
+    - franchise en base de TVA (plan 2026-10-20) : est_en_franchise(facture) est vrai si la facture a des
+      lignes et que toutes sont en catégorie E avec motif_exoneration_code (BT-121) = VATEX-FR-FRANCHISE ;
+      ce code est le seul admis au palier 0, et seulement sur une ligne E ("ligne_<n>:motif_exoneration_code:invalide") ;
+      toutes les lignes E portent le même texte et le même code que la première ligne E (BR-E-01) :
+      "ligne_<n>:motif_exoneration:incoherent" ou "ligne_<n>:motif_exoneration_code:incoherent" ;
+      mélange de lignes S et E : "lignes:melange_s_e" (périmètre du palier 0, pas une règle fiscale) ;
+    - vendeur_tva obligatoire dès qu'une ligne est en catégorie S (BR-S-02), ou si total_ht > 150 € HT
+      sauf en franchise (BR-FR-CO-16 : le SIREN est alors répété en BT-32) ;
       acheteur_tva obligatoire si total_ht est strictement > 150 € HT ; total_ht absent ou illisible
       (non convertible en Decimal fini : "abc", "1 000,00", NaN, Infinity...) : "total_ht:invalide",
       et le seuil n'est pas évalué ; total_ht n'est pas un champ obligatoire ;
@@ -94,6 +101,9 @@ NATURES_OPERATION = ("BIENS", "SERVICES", "MIXTE")
 # À VÉRIFIER : le BOFiP ne dispense explicitement que le numéro du vendeur ; l'obligation pour le client
 # est conservée par prudence. Pas de contrôle « client professionnel » : le projet ne traite que le B2B.
 SEUIL_TVA_HT = Decimal("150")
+
+# Franchise en base de TVA : seul code BT-121 admis au palier 0 (XP Z12-012, BR-FR-CO-16 ; plan 2026-10-20).
+CODE_FRANCHISE = "VATEX-FR-FRANCHISE"
 
 
 def _est_vide(valeur) -> bool:
@@ -250,6 +260,47 @@ def _anomalies_categorie(position: int, ligne: dict) -> list:
         anomalies.append(f"ligne_{position}:taux_tva:invalide")
     if categorie in CATEGORIES_AVEC_MOTIF and _est_vide(ligne.get("motif_exoneration")):
         anomalies.append(f"ligne_{position}:motif_exoneration")
+    code = _code_exoneration(ligne)
+    if code and (categorie != "E" or code != CODE_FRANCHISE):
+        anomalies.append(f"ligne_{position}:motif_exoneration_code:invalide")
+    return anomalies
+
+
+def _code_exoneration(ligne: dict) -> str:
+    """Code BT-121 de la ligne, nettoyé et en majuscules ("" si absent)."""
+    return _texte_cellule(ligne.get("motif_exoneration_code")).upper()
+
+
+def _categorie(ligne: dict) -> str:
+    return _texte_cellule(ligne.get("code_categorie_tva")).upper()
+
+
+def est_en_franchise(facture: dict) -> bool:
+    """Vrai si la facture a au moins une ligne et que toutes sont en catégorie E avec le code
+    VATEX-FR-FRANCHISE (comparaison après strip().upper())."""
+    lignes = facture.get("lignes") or []
+    return bool(lignes) and all(
+        _categorie(ligne) == "E" and _code_exoneration(ligne) == CODE_FRANCHISE for ligne in lignes)
+
+
+def _anomalies_coherence_ventilation(facture: dict) -> list:
+    """Une seule ventilation E (BR-E-01) : mêmes texte et code sur toutes les lignes E, la première
+    ligne E servant de référence. Mélange S et E refusé (périmètre du palier 0)."""
+    lignes = facture.get("lignes") or []
+    anomalies = []
+    if any(_categorie(l) == "S" for l in lignes) and any(_categorie(l) == "E" for l in lignes):
+        anomalies.append("lignes:melange_s_e")
+    reference = None
+    for position, ligne in enumerate(lignes, start=1):
+        if _categorie(ligne) != "E":
+            continue
+        if reference is None:
+            reference = ligne
+            continue
+        if _texte_cellule(ligne.get("motif_exoneration")) != _texte_cellule(reference.get("motif_exoneration")):
+            anomalies.append(f"ligne_{position}:motif_exoneration:incoherent")
+        if _code_exoneration(ligne) != _code_exoneration(reference):
+            anomalies.append(f"ligne_{position}:motif_exoneration_code:incoherent")
     return anomalies
 
 
@@ -279,7 +330,7 @@ def _anomalies_lignes(facture: dict) -> list:
     anomalies = []
     for position, ligne in enumerate(lignes, start=1):
         anomalies += _anomalies_ligne(position, ligne)
-    return anomalies
+    return anomalies + _anomalies_coherence_ventilation(facture)
 
 
 def _anomalies_echeance(facture: dict) -> list:
@@ -298,7 +349,9 @@ def _anomalies_tva(facture: dict) -> list:
     total = _lire_total_ht(facture.get("total_ht"))
     anomalies = []
     # BR-S-02 (EN 16931) : une ligne au taux normal exige le numéro de TVA du vendeur, quel que soit le total.
-    exiger_vendeur = _a_une_ligne_au_taux_normal(facture) or (total is not None and total > SEUIL_TVA_HT)
+    # En franchise (BR-FR-CO-16), le numéro de TVA du vendeur n'est pas exigé : le SIREN est répété en BT-32.
+    exiger_vendeur = _a_une_ligne_au_taux_normal(facture) or (
+        total is not None and total > SEUIL_TVA_HT and not est_en_franchise(facture))
     if exiger_vendeur and _est_vide(facture.get("vendeur_tva")):
         anomalies.append("vendeur_tva")
     if total is None:
@@ -310,7 +363,7 @@ def _anomalies_tva(facture: dict) -> list:
 
 def _a_une_ligne_au_taux_normal(facture: dict) -> bool:
     lignes = facture.get("lignes") or []
-    return any(_texte_cellule(ligne.get("code_categorie_tva")).upper() == "S" for ligne in lignes)
+    return any(_categorie(ligne) == "S" for ligne in lignes)
 
 
 def _anomalies_livraison(facture: dict) -> list:

@@ -2,7 +2,7 @@
 
 Commandes (toujours tapées par Amad, jamais par un agent) :
     python src/envoyer_b2brouter.py ping                                  -> vérifie la clé (GET /accounts) ; code 0 sur un 2xx, 1 sinon
-    python src/envoyer_b2brouter.py importer F2026-041 [--format pdf|xml|ubl]
+    python src/envoyer_b2brouter.py importer F2026-041 [--format pdf|xml|ubl] [--vendeur-prive]
         -> contrôle les mentions du tableur, puis importe le fichier de output/ (POST .../invoices/import,
            corps brut application/octet-stream). Pas d'option d'envoi : send_after_import reste "false".
     python src/envoyer_b2brouter.py statut <id>                           -> état de la facture (GET /invoices/{id})
@@ -21,7 +21,8 @@ from dotenv import load_dotenv
 
 from controles_fr import controler_mentions
 from generer_xml import SORTIE, nom_de_fichier
-from lire_tableur import lire_factures
+import lire_tableur  # le module entier, pour lire lire_tableur.VENDEUR_PRIVE au moment de l'appel (pas figé à l'import)
+from lire_tableur import appliquer_vendeur_prive, lire_factures, lire_vendeur_prive
 
 load_dotenv()
 
@@ -210,20 +211,33 @@ def _refuser_collision_de_noms(facture: dict, factures: list) -> None:
                              f"donne le même nom de fichier ({nom}), envoi refusé.")
 
 
-def importer_depuis_tableur(numero, format_fichier="pdf", envoyer=False, factures=None, dossier=None) -> dict:
+def importer_depuis_tableur(numero, format_fichier="pdf", envoyer=False, factures=None, dossier=None,
+                            vendeur_prive=None) -> dict:
     """Chaîne complète : trouver, contrôler les mentions, localiser le fichier, importer.
-    Le contrôle passe avant toute recherche ou lecture de fichier."""
+    Le contrôle passe avant toute recherche ou lecture de fichier.
+
+    `vendeur_prive` (chemin du fichier privé ou None) : le vendeur du fichier privé remplace celui du tableur
+    pour le contrôle, et le fichier envoyé est cherché dans <dossier>/prive/, sans jamais se replier sur
+    <dossier>/. Sans lui, le fichier privé n'est pas ouvert."""
     if factures is None:
         factures = lire_factures()
     facture = trouver_facture(numero, factures)
-    verifier_avant_envoi(facture)
+    a_controler = facture
+    if vendeur_prive is not None:
+        a_controler = appliquer_vendeur_prive(facture, lire_vendeur_prive(vendeur_prive))
+    verifier_avant_envoi(a_controler)
     _refuser_collision_de_noms(facture, factures)
-    chemin = chemin_fichier(numero, format_fichier, SORTIE if dossier is None else dossier)
+    base = SORTIE if dossier is None else Path(dossier)
+    if vendeur_prive is not None:
+        base = base / "prive"
+    chemin = chemin_fichier(numero, format_fichier, base)
     return importer_facture(str(chemin), envoyer=envoyer)
 
 
 def _commande_importer(args) -> int:
-    facture = importer_depuis_tableur(args.numero, args.format)
+    # Chemin lu au moment de l'appel dans lire_tableur ; None sans l'option (le fichier privé reste fermé).
+    vendeur = lire_tableur.VENDEUR_PRIVE if args.vendeur_prive else None
+    facture = importer_depuis_tableur(args.numero, args.format, vendeur_prive=vendeur)
     print(_masquer_cle(f"id : {facture.get('id')}  state : {facture.get('state')}"))
     if facture.get("state") == "error":
         print(_masquer_cle(f"error_message : {facture.get('error_message')}"), file=sys.stderr)
@@ -243,6 +257,8 @@ def _lire_arguments(argv: list):
     imp = sous.add_parser("importer")
     imp.add_argument("numero")
     imp.add_argument("--format", choices=list(EXTENSIONS), default="pdf")
+    imp.add_argument("--vendeur-prive", action="store_true",
+                     help="vendeur du fichier privé, fichier cherché dans output/prive/ (jamais de repli)")
     sta = sous.add_parser("statut")
     sta.add_argument("id")
     return analyseur.parse_args(argv)
