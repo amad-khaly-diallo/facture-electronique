@@ -22,7 +22,7 @@ Le validateur Mustang est dans `outils/` (Java requis).
 | Étape | Script | État |
 | --- | --- | --- |
 | 1. Lire le tableur | `src/lire_tableur.py` | prêt, testé |
-| 2. Contrôler les mentions françaises | `src/controles_fr.py` | spécifié par les tests, à écrire |
+| 2. Contrôler les mentions françaises | `src/controles_fr.py` | prêt, testé |
 | 3. Générer le XML CII | `src/generer_xml.py` | spécifié par les tests, à écrire |
 | 4. Valider | `src/valider.py` | prêt, testé |
 | 5. Créer le Factur-X | `src/creer_facturx.py` | à écrire |
