@@ -1,0 +1,28 @@
+# Secrets
+.env
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Fichiers générés (XML, PDF Factur-X, rapports du validateur)
+output/*
+!output/.gitkeep
+
+# Outils téléchargés (Mustang)
+outils/*.jar
+
+# Tests
+.pytest_cache/
+
+# macOS
+.DS_Store
+
+# Documentation et configuration de travail, gardées en local
+# (README.md reste versionné : c'est la page d'accueil du dépôt)
+docs/
+notes/
+CLAUDE.md
+CHANGELOG.md
+.claude/

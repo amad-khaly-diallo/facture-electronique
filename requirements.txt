@@ -1,0 +1,5 @@
+openpyxl>=3.1      # lecture du tableur
+lxml>=5.0          # construction du XML CII
+factur-x>=3.0      # insertion du XML dans le PDF (Factur-X)
+requests>=2.31     # appels à l'API B2Brouter
+python-dotenv>=1.0 # lecture du fichier .env
