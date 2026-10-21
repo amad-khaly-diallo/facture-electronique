@@ -103,3 +103,34 @@ def surveiller_ouvertures(monkeypatch):
         m.setattr(Path, "read_text", texte_espion)
         m.setattr(Path, "read_bytes", octets_espion)
         yield ouverts
+
+
+def installer_garde_acces_prive(monkeypatch):
+    """Garde pour les tests qui ÉCRIVENT (formulaire /vendeur) : toute ouverture, création, renommage, chmod ou
+    suppression sous le vrai data/prive/ lève AssertionError, jusqu'à la fin du test (monkeypatch)."""
+    def _interdit_si_prive(chemin):
+        if isinstance(chemin, bytes):
+            chemin = os.fsdecode(chemin)
+        if not isinstance(chemin, (str, os.PathLike)):
+            return  # descripteur de fichier
+        resolu = Path(os.fspath(chemin)).resolve()
+        if resolu == VRAI_DOSSIER_PRIVE or VRAI_DOSSIER_PRIVE in resolu.parents:
+            raise AssertionError("accès au vrai data/prive/ pendant un test : " + str(chemin))
+
+    def envelopper(module, nom, positions=(0,)):
+        reel = getattr(module, nom)
+
+        def enveloppe(*args, **kwargs):
+            for position in positions:
+                if len(args) > position:
+                    _interdit_si_prive(args[position])
+            return reel(*args, **kwargs)
+
+        monkeypatch.setattr(module, nom, enveloppe)
+
+    for nom, positions in (("open", (0,)), ("replace", (0, 1)), ("rename", (0, 1)), ("mkdir", (0,)),
+                           ("makedirs", (0,)), ("chmod", (0,)), ("remove", (0,)), ("unlink", (0,)),
+                           ("rmdir", (0,))):
+        envelopper(os, nom, positions)
+    envelopper(builtins, "open")
+    envelopper(io, "open")

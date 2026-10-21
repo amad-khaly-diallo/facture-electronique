@@ -9,6 +9,7 @@ Les codes BT renvoient à docs/04-reforme-facture-electronique.md.
 Lancement : python src/generer_xml.py  (écrit un fichier par facture dans output/)
 """
 import argparse
+import copy
 import re
 import sys
 from collections import defaultdict
@@ -579,7 +580,8 @@ def ecrire_factures():
     ecrire_sans_collision(lire_factures(), SORTIE, "xml", generer_xml)
 
 
-def ecrire_facture_vendeur_prive(numero: str, fabriquer, extension: str, sortie: Path) -> Path:
+def ecrire_facture_vendeur_prive(numero: str, fabriquer, extension: str, sortie: Path,
+                                 factures: list | None = None) -> Path:
     """Écrit `sortie/prive/<numero>.<extension>` pour la facture `numero`, avec le vendeur du fichier privé.
 
     Aucun repli sur le vendeur fictif : si le fichier privé manque ou est invalide, l'exception remonte et
@@ -587,11 +589,11 @@ def ecrire_facture_vendeur_prive(numero: str, fabriquer, extension: str, sortie:
     Les messages d'erreur ne citent aucune valeur du fichier privé : seuls des noms de champs.
     """
     vendeur_prive = lire_vendeur_prive()
-    factures = None
     try:
-        factures = lire_factures()
+        if factures is None:  # tableur résolu à l'appel, pas à la définition de la fonction
+            factures = lire_factures()  # chemin=None : TABLEUR lu à l'appel
     except FileNotFoundError:
-        pass
+        factures = None
     if factures is None:  # distinct du fichier vendeur privé absent (lancer_commande)
         raise ValueError("tableur absent")
     facture = next((f for f in factures if _texte(f.get("numero_facture")) == numero), None)
@@ -613,6 +615,32 @@ def ecrire_facture_vendeur_prive(numero: str, fabriquer, extension: str, sortie:
     chemin = dossier / f"{nom_de_fichier(numero)}.{extension}"
     chemin.write_bytes(contenu)
     return chemin
+
+
+def ecrire_facture(numero: str, fabriquer, extension: str, sortie: Path, factures: list | None = None) -> Path:
+    """Écrit `sortie/<nom_de_fichier(numero)>.<extension>` pour la facture `numero` et rend le chemin.
+
+    `factures` : liste à utiliser, sinon le tableur. ValueError (rien n'est écrit) si la facture est introuvable
+    (numéro exact après strip), si une autre facture donne le même nom de fichier (casse ignorée), ou si
+    controler_mentions signale des anomalies (noms de champs seulement, jamais une valeur).
+    """
+    numero = str(numero).strip()
+    factures = lire_factures() if factures is None else factures
+    facture = next((f for f in factures if _texte(f.get("numero_facture")) == numero), None)
+    if facture is None:
+        raise ValueError(f"facture {numero} introuvable dans le tableur")
+    nom = f"{nom_de_fichier(numero)}.{extension}"
+    for autre in factures:
+        if autre is not facture and f"{nom_de_fichier(autre.get('numero_facture'))}.{extension}".casefold() \
+                == nom.casefold():
+            raise ValueError(f"{numero} : fichier {nom} déjà utilisé par une autre facture")
+    anomalies = controler_mentions(facture)
+    if anomalies:
+        raise ValueError(f"{numero} : mentions manquantes ou invalides : " + ", ".join(anomalies))
+    contenu = fabriquer(copy.deepcopy(facture))
+    sortie.mkdir(parents=True, exist_ok=True)
+    (sortie / nom).write_bytes(contenu)
+    return sortie / nom
 
 
 def lancer_commande(argv: list, fabriquer, extension: str, sortie: Path) -> "int | None":

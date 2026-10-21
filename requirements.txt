@@ -5,3 +5,5 @@ requests>=2.31     # appels à l'API B2Brouter
 python-dotenv>=1.0 # lecture du fichier .env
 reportlab>=4.0     # dessin du PDF lisible (étape 10) ; installe aussi Pillow (profil de couleur sRGB)
 pypdf>=4.0,<7      # ajout du profil de couleur PDF/A (déjà installé avec factur-x)
+Flask>=3.0,<4     # interface web locale
+Flask-WTF>=1.2    # protection CSRF de l'interface web

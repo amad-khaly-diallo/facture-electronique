@@ -1,0 +1,154 @@
+{% extends "base.html" %}
+{% block titre %}Facture {{ f.numero }}{% endblock %}
+{% block contenu %}
+<p class="fil"><a href="{{ url_for('accueil') }}">← Toutes les factures</a></p>
+
+<div class="titre-page" >
+  <h1>Facture {{ f.numero }}</h1>
+  {% if f.anomalies %}
+  <span class="badge badge-attention">{{ f.anomalies|length }} anomalie{{ "s" if f.anomalies|length > 1 }}</span>
+  {% else %}
+  <span class="badge badge-ok">Conforme</span>
+  {% endif %}
+</div>
+
+{% if f.anomalies %}
+<section class="panneau panneau-alerte" aria-labelledby="titre-anomalies">
+  <h2 id="titre-anomalies">À corriger dans le tableur</h2>
+  <p>Cette facture ne sera ni générée ni validée tant que ces points ne sont pas réglés.</p>
+  <ul class="anomalies">
+    {% for a in f.anomalies %}
+    <li data-code="{{ a.code }}">{{ a.texte }}</li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
+<section class="panneau" id="actions" data-facture="{{ f.numero }}" data-mode-reel="{{ '1' if f.vendeur_reel else '0' }}" aria-labelledby="titre-actions">
+  <h2 id="titre-actions">Actions</h2>
+  <div class="barre-actions">
+    <button type="button" class="bouton bouton-principal" data-action="generer" data-attente="Génération en cours…"
+            data-url="{{ url_for('api_generer', numero=f.numero) }}"{% if f.anomalies %} disabled title="Corrigez d'abord les anomalies du tableur"{% endif %}>Générer le XML et le PDF</button>
+    <button type="button" class="bouton" data-action="valider" data-attente="Validation en cours…"
+            data-url="{{ url_for('api_valider', numero=f.numero) }}"{% if not f.pdf_pret %} disabled title="Générez d'abord la facture"{% endif %}>Valider avec Mustang</button>
+    <button type="button" class="bouton" data-action="importer" data-attente="Import en cours…"
+            data-url="{{ url_for('api_importer', numero=f.numero) }}"{% if not f.pdf_pret or f.anomalies %} disabled title="Générez d'abord la facture"{% endif %}>Importer dans le bac à sable</button>
+    <button type="button" class="bouton" data-action="rafraichir" data-attente="Lecture…" data-id="{{ f.dernier_id }}"
+            data-url="{{ url_for('api_statut') }}"{% if not f.dernier_id %} disabled title="Importez d'abord la facture"{% endif %}>Rafraîchir le statut</button>
+  </div>
+  <p class="aide">L'import va dans le bac à sable de B2Brouter, sans envoi au destinataire.</p>
+  <noscript><p class="aide">Activez JavaScript pour générer et valider depuis cette page.</p></noscript>
+  <div id="message" class="message" role="status" aria-live="polite" hidden></div>
+
+  <div id="resultat-validation" class="resultat" hidden>
+    <div id="bandeau-validation" class="bandeau" role="status"></div>
+    <div id="blocs-validation"></div>
+    <p class="aide">Les notices BR-DE sont des règles allemandes sans objet en France : Mustang les signale, on peut les ignorer.</p>
+  </div>
+</section>
+
+<section class="panneau" id="apercu" aria-labelledby="titre-apercu"{% if not f.pdf_pret and not f.xml_pret %} hidden{% endif %}>
+  <h2 id="titre-apercu">Aperçu et fichiers</h2>
+  <div class="liens-fichiers">
+    {% if f.vendeur_reel %}
+    <a class="bouton" id="lien-pdf" href="{{ url_for('fichier_pdf', numero=f.numero, prive=1) }}" target="_blank" rel="noopener">Ouvrir le PDF (contient vos données réelles)</a>
+    <a class="bouton" id="lien-xml" href="{{ url_for('fichier_xml', numero=f.numero, prive=1) }}">Télécharger le XML</a>
+    {% else %}
+    <a class="bouton" id="lien-pdf" href="{{ url_for('fichier_pdf', numero=f.numero, telecharger=1) }}">Télécharger le PDF</a>
+    <a class="bouton" id="lien-xml" href="{{ url_for('fichier_xml', numero=f.numero) }}">Télécharger le XML</a>
+    {% endif %}
+  </div>
+  <div id="cadre-pdf" class="cadre-pdf">
+    {% if f.pdf_pret and not f.vendeur_reel %}
+    <iframe src="{{ url_for('fichier_pdf', numero=f.numero) }}" title="Aperçu du PDF Factur-X de la facture {{ f.numero }}"></iframe>
+    {% endif %}
+  </div>
+</section>
+
+<div class="grille-infos">
+  <section class="panneau">
+    <h2>La facture</h2>
+    <dl class="liste-def">
+      <div><dt>Émise le</dt><dd>{{ f.date_emission }}</dd></div>
+      <div><dt>Livraison ou prestation</dt><dd>{{ f.date_livraison }}</dd></div>
+      <div><dt>Échéance</dt><dd>{{ f.date_echeance }}</dd></div>
+      <div><dt>Nature de l'opération</dt><dd>{{ f.nature }}</dd></div>
+      {% if f.bon_commande %}<div><dt>Bon de commande</dt><dd>{{ f.bon_commande }}</dd></div>{% endif %}
+    </dl>
+  </section>
+  <section class="panneau">
+    <h2>Vendeur</h2>
+    {% if f.vendeur_reel %}
+    <p class="nom-partie">Vendeur réel (fichier privé)</p>
+    <p class="aide">Les valeurs du vendeur ne sont pas affichées ici. Elles sont visibles sur la page « Mon vendeur ».</p>
+    {% else %}
+    <p class="nom-partie">{{ f.vendeur.nom }}</p>
+    <dl class="liste-def">
+      <div><dt>Forme</dt><dd>{{ f.vendeur.forme }}</dd></div>
+      <div><dt>SIREN</dt><dd>{{ f.vendeur.siren }}</dd></div>
+      <div><dt>N° de TVA</dt><dd>{{ f.vendeur.tva }}</dd></div>
+      <div><dt>Adresse</dt><dd>{{ f.vendeur.adresse }}</dd></div>
+    </dl>
+    {% endif %}
+  </section>
+  <section class="panneau">
+    <h2>Client</h2>
+    <p class="nom-partie">{{ f.client.nom }}</p>
+    <dl class="liste-def">
+      <div><dt>SIREN</dt><dd>{{ f.client.siren }}</dd></div>
+      <div><dt>N° de TVA</dt><dd>{{ f.client.tva }}</dd></div>
+      <div><dt>Adresse</dt><dd>{{ f.client.adresse }}</dd></div>
+      {% if f.livraison %}<div><dt>Livraison</dt><dd>{{ f.livraison }}</dd></div>{% endif %}
+    </dl>
+  </section>
+</div>
+
+<section class="panneau">
+  <h2>Lignes de la facture</h2>
+  <div class="defilement">
+    <table class="tableau">
+      <thead>
+        <tr>
+          <th scope="col">Désignation</th>
+          <th scope="col" class="num">Quantité</th>
+          <th scope="col">Unité</th>
+          <th scope="col" class="num">Prix unitaire HT</th>
+          <th scope="col" class="num">Remise</th>
+          <th scope="col" class="num">Montant HT</th>
+          <th scope="col" class="num">TVA</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for l in f.lignes %}
+        <tr data-ligne>
+          <td>{{ l.designation }}{% if l.motif %}<span class="note-ligne">{{ l.motif }}</span>{% endif %}</td>
+          <td class="num">{{ l.quantite }}</td>
+          <td>{{ l.unite }}</td>
+          <td class="num">{{ l.prix }}</td>
+          <td class="num">{{ l.remise }}</td>
+          <td class="num">{{ l.montant }}</td>
+          <td class="num">{{ l.taux }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="7">Aucune ligne pour cette facture.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <dl class="totaux">
+    {% for titre, valeur in f.totaux %}
+    <div{% if loop.last %} class="total-final"{% endif %}><dt>{{ titre }}</dt><dd class="montant">{{ valeur }}</dd></div>
+    {% endfor %}
+  </dl>
+</section>
+
+<section class="panneau">
+  <h2>Mentions de paiement</h2>
+  <dl class="liste-def">
+    <div><dt>Échéance</dt><dd>{{ f.date_echeance }}</dd></div>
+    {% for titre, valeur in f.paiement %}
+    <div><dt>{{ titre }}</dt><dd>{{ valeur }}</dd></div>
+    {% endfor %}
+  </dl>
+</section>
+{% endblock %}

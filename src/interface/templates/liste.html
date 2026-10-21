@@ -1,0 +1,105 @@
+{% extends "base.html" %}
+{% block titre %}{% if depose is not none %}Tableur déposé{% else %}Liste des factures{% endif %}{% endblock %}
+{% block contenu %}
+<div class="titre-page">
+  {% if depose is not none %}
+  <h1>Tableur déposé : {{ depose }}</h1>
+  <p class="sous-titre">Contrôle seul : rien n'est généré, envoyé ni gardé. <a href="{{ url_for('accueil') }}">Retour à mes factures</a></p>
+  {% else %}
+  <h1>Vos factures</h1>
+  {% if factures %}
+  <p class="sous-titre">{{ factures|length }} facture{{ "s" if factures|length > 1 }} dans le tableur, contrôlées avant toute génération.</p>
+  {% endif %}
+  {% endif %}
+</div>
+
+{% if message %}
+<section class="panneau panneau-alerte" role="alert">
+  <h2>{% if depose is not none %}Ce tableur ne peut pas être contrôlé{% else %}Impossible d'afficher les factures{% endif %}</h2>
+  <p>{{ message }}</p>
+</section>
+{% endif %}
+
+<ul class="grille-factures">
+  {% for f in factures %}
+  <li class="carte carte-{{ f.etat }}" data-numero="{{ f.numero }}" data-etat="{{ f.etat }}">
+    <div class="carte-tete">
+      {% if f.lien %}<a class="carte-numero" href="{{ url_for('detail', numero=f.numero) }}">{{ f.numero }}</a>{% else %}<span class="carte-numero">{{ f.numero }}</span>{% endif %}
+      {% if f.etat == "conforme" %}
+      <span class="badge badge-ok">Conforme</span>
+      {% else %}
+      <span class="badge badge-attention">{{ f.anomalies|length }} anomalie{{ "s" if f.anomalies|length > 1 }}</span>
+      {% endif %}
+    </div>
+    <p class="carte-client">{{ f.client }}</p>
+    <dl class="carte-infos">
+      <div><dt>Émise le</dt><dd>{{ f.date }}</dd></div>
+      <div><dt>Total TTC</dt><dd class="montant">{{ f.total_ttc }}</dd></div>
+    </dl>
+    {% if f.anomalies %}
+    <ul class="anomalies">
+      {% for a in f.anomalies %}
+      <li data-code="{{ a.code }}">{{ a.texte }}</li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+    {% if f.lien %}<a class="carte-lien" href="{{ url_for('detail', numero=f.numero) }}">Voir le détail</a>{% endif %}
+  </li>
+  {% endfor %}
+</ul>
+
+{% if depose is none %}
+<section class="panneau" aria-labelledby="titre-connexion">
+  <h2 id="titre-connexion">Bac à sable B2Brouter</h2>
+  <p class="aide">Vérifie seulement que la clé de test est acceptée. Rien n'est envoyé.</p>
+  <div class="barre-actions">
+    <button type="button" class="bouton" data-action="ping" data-attente="Test en cours…" data-url="{{ url_for('api_ping') }}">Tester la connexion</button>
+  </div>
+  <div id="resultat-connexion" class="message" role="status" aria-live="polite" hidden></div>
+</section>
+
+<section class="panneau" aria-labelledby="titre-historique">
+  <h2 id="titre-historique">Historique des imports</h2>
+  {% if message_historique %}
+  <p class="aide" role="alert">{{ message_historique }}</p>
+  {% elif not historique %}
+  <p class="aide">Aucun import pour l'instant.</p>
+  {% endif %}
+  {% if historique %}
+  <div class="defilement">
+    <table class="tableau">
+      <thead>
+        <tr><th scope="col">Facture</th><th scope="col">Importée le</th><th scope="col">Vendeur</th><th scope="col">Identifiant</th><th scope="col">État</th><th scope="col"><span class="invisible">Action</span></th></tr>
+      </thead>
+      <tbody>
+        {% for h in historique %}
+        <tr data-historique data-id="{{ h.id }}">
+          <td>{{ h.numero }}</td>
+          <td>{{ h.date_affichee }}</td>
+          <td>{{ h.mode }}</td>
+          <td class="num">{{ h.id }}</td>
+          <td><code class="etat-import">{{ h.state }}</code></td>
+          <td><button type="button" class="bouton" data-action="statut" data-attente="Lecture…" data-id="{{ h.id }}" data-url="{{ url_for('api_statut') }}">Rafraîchir le statut</button></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div id="resultat-statut" class="message" role="status" aria-live="polite" hidden></div>
+  {% endif %}
+</section>
+
+<section class="panneau" aria-labelledby="titre-depot">
+  <h2 id="titre-depot">Contrôler un autre tableur</h2>
+  <form action="/tableur/controler" method="post" enctype="multipart/form-data" class="formulaire-depot">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label for="champ-tableur">Fichier Excel (.xlsx, 5 Mo au plus)</label>
+    <input id="champ-tableur" type="file" name="tableur" accept=".xlsx" required>
+    <button type="submit" class="bouton">Contrôler ce tableur</button>
+  </form>
+  <p class="aide">Contrôle seul : le fichier n'est pas gardé et rien n'est généré ni envoyé.</p>
+</section>
+{% endif %}
+
+<p class="aide">Le tableur est ouvert dans Excel ? Enregistrez-le, puis rechargez cette page pour voir les dernières valeurs.</p>
+{% endblock %}

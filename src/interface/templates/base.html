@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="csrf-token" content="{{ csrf_token() }}">
+  <title>{% block titre %}Factures{% endblock %} · Facture électronique</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <header class="entete">
+    <div class="conteneur entete-contenu">
+      <a class="marque" href="{{ url_for('accueil') }}">
+        <span class="marque-nom">Facture électronique</span>
+        <span class="marque-sous-titre">Du tableur à la facture Factur-X</span>
+      </a>
+      <p class="entete-note">Fonctionne seulement sur cet ordinateur</p>
+      <div class="entete-outils">
+        <a class="lien-entete" href="{{ url_for('formulaire_vendeur') }}">Mon vendeur</a>
+        <label class="case-vendeur">
+          <input type="checkbox" data-case-vendeur-reel data-url="{{ url_for('api_mode_vendeur') }}"{% if mode_reel %} checked{% endif %}>
+          <span>Utiliser mon vendeur réel</span>
+        </label>
+      </div>
+    </div>
+    <div id="message-mode" class="message message-erreur conteneur" role="status" aria-live="polite" hidden></div>
+  </header>
+  {% if mode_reel %}
+  <div class="bandeau-reel" data-bandeau-reel role="status">
+    <div class="conteneur"><strong>Mode vendeur réel</strong> : vos vraies données sont utilisées. Les fichiers sont dans un dossier privé.</div>
+  </div>
+  {% endif %}
+  <main class="conteneur">
+    {% block contenu %}{% endblock %}
+  </main>
+  <footer class="pied conteneur">
+    <p>Les contrôles viennent du programme du projet : l'interface affiche leur résultat sans rien ajouter.</p>
+  </footer>
+</body>
+</html>

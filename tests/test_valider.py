@@ -199,3 +199,150 @@ def test_valider_ecrit_un_message_sur_stderr_sans_resume_global(faux_mustang, ca
     faux_mustang(_Resultat(stdout=_rapport("valid")))
     valider.valider("facture.xml")
     assert capsys.readouterr().err.strip() != ""
+
+
+# --- executer_mustang et resumer_rapport (plan 2026-10-21-interface-web, étape 4, agent dev-xml) -------------------
+# Rapports réels de Mustang 2.26.0 capturés en local sur des factures fictives : tests/interface/rapports/.
+# Constat du 21/10/2026 : les notices sont des éléments <notice type="27" ...> (comme <error> et <warning type="4">).
+
+import subprocess as _subprocess
+from pathlib import Path as _Path
+
+RAPPORTS = _Path(__file__).resolve().parent / "interface" / "rapports"
+REGLES_BR_DE = {"BR-DE-1", "BR-DE-2", "BR-DE-15", "BR-DE-21"}
+
+
+def _rapport_capture(nom):
+    return (RAPPORTS / nom).read_text(encoding="utf-8")
+
+
+def test_executer_mustang_rend_stdout_et_stderr_et_la_bonne_commande(faux_mustang):
+    appels = faux_mustang(_Resultat(stdout="A", stderr="B"))
+    sortie = valider.executer_mustang("x.pdf")
+    assert isinstance(sortie, str)
+    assert "A" in sortie and "B" in sortie
+    commande = appels[0]
+    assert commande[0] == "java" and commande[1] == "-jar"
+    assert commande[commande.index("--action") + 1] == "validate"
+    assert "--disable-file-logging" in commande
+    assert commande[commande.index("--source") + 1] == "x.pdf"
+
+
+def test_executer_mustang_passe_le_delai_de_180_secondes(faux_mustang, monkeypatch):
+    faux_mustang(_Resultat(stdout="A"))
+    delais = []
+
+    def _run(commande, *args, **kwargs):
+        delais.append(kwargs.get("timeout"))
+        return _Resultat(stdout="A")
+
+    monkeypatch.setattr(valider.subprocess, "run", _run)
+    valider.executer_mustang("x.pdf")
+    assert delais == [180]
+
+
+def test_executer_mustang_delai_depasse_leve_runtimeerror_avec_180(faux_mustang, monkeypatch):
+    faux_mustang(_Resultat())
+
+    def _run(*args, **kwargs):
+        raise _subprocess.TimeoutExpired("java", 180)
+
+    monkeypatch.setattr(valider.subprocess, "run", _run)
+    with pytest.raises(RuntimeError, match="180"):
+        valider.executer_mustang("x.pdf")
+
+
+def test_executer_mustang_java_absent_leve_runtimeerror_avec_java(faux_mustang, monkeypatch):
+    faux_mustang(_Resultat())
+
+    def _run(*args, **kwargs):
+        raise FileNotFoundError("java")
+
+    monkeypatch.setattr(valider.subprocess, "run", _run)
+    with pytest.raises(RuntimeError, match="Java"):
+        valider.executer_mustang("x.pdf")
+
+
+def test_executer_mustang_sans_jar_laisse_trouver_mustang_quitter(tmp_path, monkeypatch):
+    monkeypatch.setattr(valider, "OUTILS", tmp_path)
+    with pytest.raises(SystemExit):
+        valider.executer_mustang("x.pdf")
+
+
+def test_resumer_rapport_041_pdf_valide_avec_les_quatre_notices_br_de():
+    resume = valider.resumer_rapport(_rapport_capture("F2026-041_pdf.xml"))
+    assert set(resume) >= {"statut", "erreurs", "avertissements", "notices"}
+    assert resume["statut"] == "valid"
+    assert resume["erreurs"] == [] and resume["avertissements"] == []
+    assert len(resume["notices"]) == 4
+    assert {n["regle"] for n in resume["notices"]} == REGLES_BR_DE
+
+
+def test_resumer_rapport_043_xml_valide_avec_les_trois_avertissements_br_fr():
+    resume = valider.resumer_rapport(_rapport_capture("F2026-043_xml.xml"))
+    assert resume["statut"] == "valid"
+    assert resume["erreurs"] == []
+    assert len(resume["avertissements"]) == 3
+    assert {a["regle"] for a in resume["avertissements"]} == {"BR-FR-11", "BR-FR-12", "BR-FR-21"}
+    assert REGLES_BR_DE <= {n["regle"] for n in resume["notices"]}
+    assert len(resume["notices"]) == 5  # les quatre BR-DE et PEPPOL-EN16931-R010
+
+
+def test_resumer_rapport_invalide_reel_donne_les_cinq_erreurs():
+    resume = valider.resumer_rapport(_rapport_capture("invalide_xml.xml"))
+    assert resume["statut"] == "invalid"
+    assert {e["regle"] for e in resume["erreurs"]} == {"BR-E-01", "BR-E-08", "BR-E-09", "BR-E-10", "BR-S-01"}
+    assert len(resume["erreurs"]) == 5
+
+
+@pytest.mark.parametrize("nom", ["F2026-041_pdf.xml", "F2026-043_xml.xml", "invalide_xml.xml"])
+def test_messages_nettoyes_et_non_vides(nom):
+    resume = valider.resumer_rapport(_rapport_capture(nom))
+    for liste in (resume["erreurs"], resume["avertissements"], resume["notices"]):
+        for element in liste:
+            assert set(element) == {"regle", "message"}
+            assert element["message"] and element["message"] == " ".join(element["message"].split())
+            assert "<" not in element["message"]
+
+
+def test_message_d_une_notice_garde_son_texte():
+    resume = valider.resumer_rapport(_rapport_capture("F2026-041_pdf.xml"))
+    message = next(n["message"] for n in resume["notices"] if n["regle"] == "BR-DE-1")
+    assert "PAYMENT INSTRUCTIONS" in message
+
+
+def test_resumer_rapport_statut_global_prime_sur_la_section_interne():
+    rapport = ('<?xml version="1.0"?><validation><xml><messages><error type="4">[BR-CO-15] Total faux</error>'
+               '</messages><summary status="valid"/></xml><summary status="invalid"/></validation>')
+    resume = valider.resumer_rapport(rapport)
+    assert resume["statut"] == "invalid"
+    assert len(resume["erreurs"]) == 1
+    assert resume["erreurs"][0]["regle"] == "BR-CO-15"
+
+
+def test_resumer_rapport_lit_aussi_les_messages_de_la_section_pdf():
+    rapport = ('<?xml version="1.0"?><validation><xml><messages></messages><summary status="valid"/></xml>'
+               '<messages><error type="1">Police non incorporée</error></messages>'
+               '<summary status="invalid"/></validation>')
+    resume = valider.resumer_rapport(rapport)
+    assert resume["statut"] == "invalid"
+    assert resume["erreurs"] == [{"regle": "", "message": "Police non incorporée"}]
+
+
+@pytest.mark.parametrize("rapport", [
+    "",
+    "pas un rapport",
+    '<validation><xml><summary status="valid"/></xml></validation>',
+    '<validation><summary status="valid"',
+])
+def test_resumer_rapport_sans_resume_global_leve_valueerror(rapport):
+    with pytest.raises(ValueError):
+        valider.resumer_rapport(rapport)
+
+
+def test_resumer_rapport_ne_modifie_pas_statut_global_ni_valider(faux_mustang):
+    """valider() et statut_global() sont inchangés : même statut lu sur le rapport réel."""
+    rapport = _rapport_capture("F2026-043_xml.xml")
+    assert valider.statut_global(rapport) == valider.resumer_rapport(rapport)["statut"] == "valid"
+    faux_mustang(_Resultat(stdout=rapport))
+    assert valider.valider("x.xml") is True

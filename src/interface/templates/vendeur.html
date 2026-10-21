@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block titre %}Mon vendeur{% endblock %}
+{% block contenu %}
+<div class="titre-page">
+  <h1>Mon vendeur</h1>
+  <p class="sous-titre">Vos coordonnées réelles, gardées dans un fichier privé de cet ordinateur (jamais publié).</p>
+</div>
+
+{% if resultat %}
+<section class="panneau" role="status">
+  <h2>Fichier enregistré</h2>
+  {% if resultat.message %}
+  <p>{{ resultat.message }}</p>
+  {% elif resultat.anomalies %}
+  <p>Contrôle de la facture {{ resultat.numero }} avec ce vendeur : {{ resultat.anomalies|length }} point{{ "s" if resultat.anomalies|length > 1 }} à corriger.</p>
+  <ul class="anomalies">
+    {% for a in resultat.anomalies %}<li data-code="{{ a.code }}">{{ a.texte }}</li>{% endfor %}
+  </ul>
+  {% else %}
+  <p>Contrôle de la facture {{ resultat.numero }} avec ce vendeur : <span class="badge badge-ok">Conforme</span></p>
+  {% endif %}
+  <p><a class="bouton" href="{{ url_for('formulaire_vendeur') }}">Revoir le formulaire</a>
+     <a class="bouton" href="{{ url_for('accueil') }}">Retour aux factures</a></p>
+</section>
+{% else %}
+{% if message %}
+<section class="panneau panneau-alerte" role="alert"><p>{{ message }}</p></section>
+{% endif %}
+<section class="panneau">
+  <form action="{{ url_for('enregistrer_vendeur') }}" method="post" class="formulaire">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    {% for c in champs %}
+    <div class="champ">
+      <label for="champ-{{ c.cle }}">{{ c.libelle }}{% if c.obligatoire %} <span class="obligatoire">(obligatoire)</span>{% endif %}</label>
+      <input id="champ-{{ c.cle }}" type="text" name="{{ c.cle }}" value="{{ c.valeur }}" autocomplete="off"{% if c.obligatoire %} required{% endif %}>
+    </div>
+    {% endfor %}
+    {% if existe %}
+    <div class="champ champ-case">
+      <label><input type="checkbox" name="remplacer"> Remplacer mon fichier actuel</label>
+    </div>
+    {% else %}
+    <div class="champ champ-case">
+      <label><input type="checkbox" name="remplacer"> Remplacer mon fichier actuel (s'il en existe un)</label>
+    </div>
+    {% endif %}
+    <button type="submit" class="bouton bouton-principal">Enregistrer</button>
+  </form>
+  <p class="aide">Ces valeurs ne s'affichent que sur cette page. Le fichier est écrit avec des droits réservés à vous seul.</p>
+</section>
+{% endif %}
+{% endblock %}

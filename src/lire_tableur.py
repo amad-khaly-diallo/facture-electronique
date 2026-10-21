@@ -25,7 +25,8 @@ def _lire_onglet(wb, nom):
     return [dict(zip(entetes, valeurs)) for valeurs in lignes[1:] if any(valeurs)]
 
 
-def lire_factures(chemin=TABLEUR):
+def lire_factures(chemin=None):
+    chemin = TABLEUR if chemin is None else chemin  # résolu à l'appel : un TABLEUR repointé est respecté
     # data_only=True : on lit les valeurs calculées des totaux, pas les formules
     wb = load_workbook(chemin, data_only=True)
     factures = _lire_onglet(wb, "Factures")

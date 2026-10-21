@@ -32,3 +32,6 @@ notes/
 CLAUDE.md
 CHANGELOG.md
 .claude/
+
+# Captures du navigateur de test (Playwright)
+.playwright-mcp/

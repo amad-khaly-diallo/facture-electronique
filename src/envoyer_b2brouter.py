@@ -117,6 +117,25 @@ def ping() -> int:
     return 0 if reponse.ok else 1
 
 
+def _compte_present(reponse) -> bool:
+    """Vrai si B2B_ACCOUNT_ID figure parmi les comptes de la réponse. Corps inattendu : faux, sans lever."""
+    try:
+        comptes = reponse.json()["accounts"]
+        return bool(ACCOUNT_ID) and any(str(c["id"]) == str(ACCOUNT_ID) for c in comptes if isinstance(c, dict) and "id" in c)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def tester_connexion() -> dict:
+    """GET /accounts pour l'interface web. Rend exactement {ok, code_http, compte_trouve}, rien du compte.
+    Clé hors test : SystemExit sans appel. Erreur réseau : RuntimeError sans clé ni cause."""
+    _verifier_config()
+    reponse = _appeler("get", f"{BASE}/accounts", "Test de connexion",
+                       params={"offset": 0, "limit": 25}, headers=_entetes())
+    ok = 200 <= reponse.status_code < 300
+    return {"ok": ok, "code_http": reponse.status_code, "compte_trouve": ok and _compte_present(reponse)}
+
+
 def _texte_booleen(valeur: bool) -> str:
     return "true" if valeur else "false"
 

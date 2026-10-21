@@ -943,3 +943,93 @@ def test_main_vendeur_prive_n_envoie_jamais_la_facture(config_test, appels, sort
     api.main(["importer", "F2026-045", "--vendeur-prive"])
     assert len(appels) == 1, "l'import doit avoir eu lieu pour que ce test ait un sens"
     assert appels[0]["params"]["send_after_import"] == "false"
+
+
+# ---------------------------------------------------------------------------
+# tester_connexion() pour l'interface web (plan 2026-10-21-interface-web, étape 5, agent dev-api).
+# Rend exactement {"ok": bool, "code_http": int, "compte_trouve": bool} : aucun nom, adresse, e-mail ni extrait
+# du corps. ping() ne change pas (ses tests existent plus haut).
+# ---------------------------------------------------------------------------
+EMAIL_SENTINELLE_COMPTE = "sentinelle@exemple.invalid"
+
+
+def _comptes(*identifiants):
+    return FausseReponse(200, {"accounts": [{"id": i, "name": "X", "email": EMAIL_SENTINELLE_COMPTE,
+                                             "address": "ADRESSE_SENTINELLE_42"} for i in identifiants]},
+                         texte=f"{CLE_FACTICE} {EMAIL_SENTINELLE_COMPTE}")
+
+
+def test_tester_connexion_compte_trouve(config_test, faux_reseau):
+    journal = faux_reseau(get=_comptes(274804))
+    assert api.tester_connexion() == {"ok": True, "code_http": 200, "compte_trouve": True}
+    assert len(journal) == 1
+    assert journal[0]["methode"] == "get"
+    assert journal[0]["url"] == "https://api-staging.b2brouter.net/accounts"
+    assert journal[0]["headers"]["X-B2B-API-Key"] == CLE_FACTICE
+    assert journal[0]["timeout"]
+
+
+def test_tester_connexion_ne_rend_que_trois_cles_sans_donnee_du_compte(config_test, faux_reseau):
+    faux_reseau(get=_comptes(274804))
+    resultat = api.tester_connexion()
+    assert set(resultat) == {"ok", "code_http", "compte_trouve"}
+    texte = repr(resultat)
+    for interdit in (EMAIL_SENTINELLE_COMPTE, "ADRESSE_SENTINELLE_42", CLE_FACTICE, "name"):
+        assert interdit not in texte
+
+
+def test_tester_connexion_compte_different(config_test, faux_reseau):
+    faux_reseau(get=_comptes(1))
+    assert api.tester_connexion() == {"ok": True, "code_http": 200, "compte_trouve": False}
+
+
+def test_tester_connexion_trouve_le_compte_parmi_plusieurs(config_test, faux_reseau):
+    faux_reseau(get=_comptes(1, 274804, 2))
+    assert api.tester_connexion()["compte_trouve"] is True
+
+
+def test_tester_connexion_identifiant_texte_accepte(config_test, faux_reseau):
+    faux_reseau(get=_comptes("274804"))
+    assert api.tester_connexion()["compte_trouve"] is True
+
+
+def test_tester_connexion_401(config_test, faux_reseau):
+    faux_reseau(get=FausseReponse(401, {"error": CLE_FACTICE}, texte=CLE_FACTICE))
+    assert api.tester_connexion() == {"ok": False, "code_http": 401, "compte_trouve": False}
+
+
+@pytest.mark.parametrize("donnees", [None, "pas un objet", {"accounts": "non"}, {"accounts": [None, 3]}, {}])
+def test_tester_connexion_corps_inattendu_ne_leve_pas_et_ne_trouve_pas_le_compte(config_test, faux_reseau, donnees):
+    faux_reseau(get=FausseReponse(200, donnees))
+    assert api.tester_connexion() == {"ok": True, "code_http": 200, "compte_trouve": False}
+
+
+def test_tester_connexion_corps_non_json(config_test, faux_reseau):
+    faux_reseau(get=ReponseNonJson(200))
+    assert api.tester_connexion() == {"ok": True, "code_http": 200, "compte_trouve": False}
+
+
+def test_tester_connexion_erreur_reseau_leve_runtimeerror_sans_la_cle(config_test, faux_reseau):
+    import requests
+
+    faux_reseau(get=requests.Timeout("délai " + CLE_FACTICE))
+    with pytest.raises(RuntimeError) as erreur:
+        api.tester_connexion()
+    assert CLE_FACTICE not in str(erreur.value)
+    assert erreur.value.__cause__ is None and erreur.value.__context__ is None
+
+
+@pytest.mark.parametrize("cle", ["prod_abc", "", "live_xyz"])
+def test_tester_connexion_refuse_une_cle_hors_test_sans_appel(config_test, faux_reseau, monkeypatch, cle):
+    journal = faux_reseau(get=_comptes(274804))
+    monkeypatch.setattr(api, "CLE", cle)
+    with pytest.raises(SystemExit):
+        api.tester_connexion()
+    assert journal == []
+
+
+def test_ping_garde_sa_sortie_en_ligne_de_commande(config_test, faux_reseau, capsys):
+    """ping() ne change pas : il affiche toujours le compte (décision à part, docs/06 point 3)."""
+    faux_reseau(get=FausseReponse(200, {"accounts": [{"id": 274804, "name": "Amad Diallo EI"}]}))
+    api.ping()
+    assert "274804" in capsys.readouterr().out

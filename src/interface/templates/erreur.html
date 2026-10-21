@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block titre %}{{ titre }}{% endblock %}
+{% block contenu %}
+<section class="panneau panneau-erreur">
+  <p class="code-erreur">{{ code }}</p>
+  <h1>{{ titre }}</h1>
+  <p>{{ message }}</p>
+  <p><a class="bouton" href="{{ url_for('accueil') }}">Retour à la liste des factures</a></p>
+</section>
+{% endblock %}
