@@ -10,11 +10,11 @@ import lire_tableur
 from controles_fr import controler_mentions
 from generer_xml import montant_fr
 from lire_tableur import lire_factures
-from tests.conftest import FRANCHISE, NUMEROS
+from tests.conftest import FRANCHISE, NUMEROS, VALIDES
 from tests.interface.conftest import normaliser, page, texte_page
 
 TOUS = NUMEROS + FRANCHISE
-CONFORMES = ["F2026-041", "F2026-042", "F2026-044", "F2026-045"]
+CONFORMES = VALIDES + FRANCHISE
 
 
 def _elements(reponse):
@@ -31,7 +31,7 @@ def test_accueil_repond_200_en_html(client):
     assert reponse.mimetype == "text/html"
 
 
-def test_accueil_liste_les_cinq_factures_du_tableur_dans_l_ordre(client):
+def test_accueil_liste_toutes_les_factures_du_tableur_dans_l_ordre(client):
     numeros = [e.get("data-numero") for e in _elements(client.get("/"))]
     assert numeros == [f["numero_facture"] for f in lire_factures()] == TOUS
 

@@ -454,3 +454,15 @@ def test_valider_garde_les_cas_normaux(client, monkeypatch, tmp_path, sortie, fa
     assert _generer_reel(client).status_code == 200
     assert poster(client, "/api/factures/F2026-045/valider", json={"vendeur_prive": True}).status_code == 200
     assert poster(client, "/api/factures/F2026-045/valider", json={}).status_code == 200
+
+
+# --- 5. Après une génération réussie, Importer devient actif sans recharger la page (essai d'Amad du 21/10) ---------------
+
+def test_app_js_active_importer_apres_une_generation_reussie(client):
+    js = _js(client)
+    debut = js.index("function generer")
+    fin = js.index("function validerFacture", debut)  # fonction suivante (la première « function » est le rappel)
+    corps = js[debut:fin]
+    assert '[data-action="importer"]' in corps, "generer doit retrouver le bouton Importer"
+    succes = corps[corps.index("donnees.ok"):corps.index("} else {")]
+    assert '[data-action="importer"]' in succes, "le bouton Importer n'est activé qu'en cas de succès"

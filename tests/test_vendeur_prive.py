@@ -22,7 +22,7 @@ import lire_tableur
 from tests.aide_vendeur_prive import (ADRESSE_SENTINELLE, CLES_EXIGEES, DEPOT, NOM_SENTINELLE, SENTINELLES,
                                       SIREN_SENTINELLE, VALEURS_TABLEUR_045, VRAI_DOSSIER_PRIVE, ecrire_faux, faux_vendeur,
                                       pointer_vers, surveiller_ouvertures)
-from tests.conftest import NUMEROS, VENDEUR_PRIVE_ORIGINAL
+from tests.conftest import FRANCHISE, NUMEROS, VENDEUR_PRIVE_ORIGINAL
 
 
 def _lire(chemin):
@@ -242,9 +242,9 @@ def test_creer_facturx_sans_option_ecrit_une_facture_par_ligne_du_tableur(monkey
     with surveiller_ouvertures(monkeypatch) as ouverts:
         code = creer_facturx.main([])
     assert code == 0
-    # 043 est refusée (SIREN client absent) ; 045 est produite avec son vendeur fictif.
+    # 043 est refusée (SIREN client absent) ; 045 et 046 sont produites avec leur vendeur fictif.
     assert sorted(p.name for p in sortie.iterdir()) == ["F2026-041.pdf", "F2026-042.pdf", "F2026-044.pdf",
-                                                         "F2026-045.pdf"]
+                                                         "F2026-045.pdf", "F2026-046.pdf"]
     assert [f for f in ouverts if "vendeur.json" in f] == []
     assert "Julie Morel EI" in _texte_pdf((sortie / "F2026-045.pdf").read_bytes())
 
@@ -291,7 +291,7 @@ def test_generer_xml_sans_option_ecrit_un_xml_par_ligne_du_tableur(monkeypatch, 
     with surveiller_ouvertures(monkeypatch) as ouverts:
         code = generer_xml.main([])
     assert code == 0
-    assert sorted(p.name for p in sortie.iterdir()) == sorted(f"{n}.xml" for n in NUMEROS + ["F2026-045"])
+    assert sorted(p.name for p in sortie.iterdir()) == sorted(f"{n}.xml" for n in NUMEROS + FRANCHISE)
     assert [f for f in ouverts if "vendeur.json" in f] == []
 
 

@@ -11,7 +11,8 @@ NUMEROS = ["F2026-041", "F2026-042", "F2026-043", "F2026-044"]
 VALIDES = ["F2026-041", "F2026-042", "F2026-044"]  # F2026-043 n'a pas de SIREN client, volontairement
 # F2026-045 : vendeur EI en franchise en base de TVA, sans numéro de TVA. Hors NUMEROS et VALIDES exprès : des tests
 # écrits pour une SARL avec numéro de TVA (BT-33 « SARL au capital... », BT-31) échoueraient sur elle.
-FRANCHISE = ["F2026-045"]
+# F2026-046 : copie de F2026-045 (seul le numéro change), pour un nouvel import en mode vendeur réel (045 est déjà prise).
+FRANCHISE = ["F2026-045", "F2026-046"]
 
 # Valeur d'origine de la constante, gardée pour le test qui vérifie son emplacement (la fixture ci-dessous la remplace).
 VENDEUR_PRIVE_ORIGINAL = lire_tableur.VENDEUR_PRIVE

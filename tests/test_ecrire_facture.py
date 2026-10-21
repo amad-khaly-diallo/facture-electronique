@@ -11,6 +11,7 @@ import pytest
 import creer_facturx
 import generer_xml
 from lire_tableur import lire_factures
+from tests.conftest import FRANCHISE, NUMEROS
 
 
 def _ecrire(*args, **kwargs):
@@ -99,4 +100,4 @@ def test_ne_modifie_pas_la_facture_fournie(tmp_path):
 def test_ecrire_facture_ne_change_pas_ecrire_factures(tmp_path, monkeypatch):
     monkeypatch.setattr(generer_xml, "SORTIE", tmp_path)
     generer_xml.ecrire_factures()
-    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(f"F2026-04{i}.xml" for i in range(1, 6))
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(f"{n}.xml" for n in NUMEROS + FRANCHISE)

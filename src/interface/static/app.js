@@ -146,6 +146,8 @@
         afficherApercu(numero);
         var valider = document.querySelector('[data-action="valider"]');
         if (valider) { valider.disabled = false; valider.removeAttribute("title"); }
+        var importerBouton = document.querySelector('[data-action="importer"]');
+        if (importerBouton) { importerBouton.disabled = false; importerBouton.removeAttribute("title"); }
       } else {
         var lignes = (donnees.anomalies || []).map(function (a) { return a.texte; });
         afficherMessage(donnees.message || "La génération a échoué.", true, lignes);
